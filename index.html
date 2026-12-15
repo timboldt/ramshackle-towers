@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ramshackle tower templates</title>
+<meta name="claude:search" content="A procedural generator for whimsical stacked fantasy towers on a rock, built in 3D and exported as printable drawing templates. Orbit the model, change the overhang, towers, wobble and perspective, then switch on construction layers such as hidden edges, cross-contours, window placement and shadow zones in non-photo blue. Works like a drafting underdrawing or construction-line guide for drawing practice.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--panel:light-dark(#12324d,#0a1826);--pink:light-dark(#e8f1f8,#d7e3ee);--mute:light-dark(#9fb7cc,#8aa2b8);--acc:#7fd0f0;--paper:#fbfbf9;--line:light-dark(#2a4c6b,#22384d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--panel);color:var(--pink);font:15px/1.45 Inter,system-ui,sans-serif;overflow:hidden}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);height:100vh}
+aside{overflow-y:auto;padding:18px 18px 28px;border-right:1px solid var(--line)}
+h1{font:700 26px/1.05 'Space Grotesk',sans-serif;margin:0 0 4px;color:#fff}
+.sub{color:var(--mute);font-size:13px;margin:0 0 16px}
+fieldset{border:0;border-top:1px solid var(--line);margin:0;padding:12px 0 6px}
+legend{font:600 13px Inter;color:var(--acc);padding:0 0 6px}
+label.r{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:13px;margin:0 0 8px}
+label.r output{color:var(--mute);font-variant-numeric:tabular-nums}
+label.r input{grid-column:1/-1;width:100%;accent-color:var(--acc);height:24px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+button,select,input[type=number]{font:500 14px Inter;border-radius:8px;border:1px solid var(--line);background:#1d4566;color:#fff;min-height:40px;padding:0 12px}
+input[type=number]{width:96px;font-size:16px;background:#0c2235}
+button:hover{background:#25577f}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button.on{background:var(--acc);color:#0b2233;border-color:var(--acc)}
+.seg{display:flex}.seg button{border-radius:0;flex:1}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0}
+.chk{display:flex;gap:8px;align-items:center;font-size:13px;min-height:30px}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+.sw{display:inline-block;width:16px;height:3px;border-radius:2px;background:var(--acc)}
+.note{font-size:12px;color:var(--mute);margin:6px 0 0}
+#stage{position:relative;background:var(--paper);overflow:hidden}
+#gl,#tpl{position:absolute;inset:0;width:100%;height:100%;display:block}
+#tpl{pointer-events:none}
+#status{position:absolute;left:12px;bottom:10px;font-size:12px;color:#5d7387;background:#fffc;padding:3px 8px;border-radius:6px}
+#thumbs{position:absolute;inset:0;background:#f4f6f8f2;overflow:auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;align-content:start}
+#thumbs[hidden]{display:none}
+#thumbs figure{margin:0;background:#fff;border:1px solid #d5dde5;border-radius:10px;cursor:pointer;padding:6px}
+#thumbs figure:hover,#thumbs figure:focus-visible{border-color:#3a8fc0;outline:none;box-shadow:0 0 0 2px #7fd0f0}
+#thumbs img{width:100%;display:block}
+#thumbs figcaption{font-size:12px;color:#4a6175;text-align:center}
+#thumbs .hd{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;color:#22384d;font:600 15px Inter}
+#thumbs .hd button{background:#12324d}
+@media(max-width:760px){body{overflow:auto}.app{grid-template-columns:1fr;grid-template-rows:62vh auto;height:auto}#stage{grid-row:1;height:62vh}aside{grid-row:2;border:0}}
+</style>
+<div class="app">
+<aside>
+  <h1>Ramshackle towers</h1>
+  <p class="sub">Grow a stacked fantasy tower in 3D, frame it, then print the construction layers and ink over them by hand.</p>
+
+  <fieldset><legend>Structure</legend>
+    <div class="row"><input type="number" id="seed" aria-label="Seed"><button id="reroll">Reroll</button><button id="thumbBtn">Thumbnails</button></div>
+    <label class="r">Modules<output id="o-count"></output><input type="range" id="count" min="3" max="32" step="1"></label>
+    <label class="r">Overhang (plausible to Seuss)<output id="o-overhang"></output><input type="range" id="overhang" min="0" max="1.4" step="0.05"></label>
+    <label class="r">Towers<output id="o-towers"></output><input type="range" id="towers" min="0" max="1" step="0.05"></label>
+    <label class="r">Wobble<output id="o-wobble"></output><input type="range" id="wobble" min="0" max="1.5" step="0.05"></label>
+    <label class="r">Longest stilt allowed<output id="o-stilt"></output><input type="range" id="stilt" min="0.5" max="7" step="0.1"></label>
+  </fieldset>
+
+  <fieldset><legend>View</legend>
+    <div class="seg row" role="group" aria-label="View mode"><button data-mode="shaded">3D</button><button data-mode="overlay">Overlay</button><button data-mode="template">Template</button></div>
+    <label class="r">Perspective (lens angle)<output id="o-fov"></output><input type="range" id="fov" min="3" max="75" step="1"></label>
+    <label class="r">Light direction<output id="o-az"></output><input type="range" id="az" min="-90" max="90" step="5"></label>
+    <p class="note">Drag to orbit, scroll to zoom. A narrow lens is close to flat elevation; a wide lens gives dramatic three-point perspective.</p>
+  </fieldset>
+
+  <fieldset><legend>Template layers</legend>
+    <div id="layers"></div>
+    <div class="row" style="margin-top:6px"><select id="ink" aria-label="Line colour">
+      <option value="#6fc3ea">Non-photo blue</option><option value="#a3a3a3">Light grey</option><option value="#1f2a33">Ink black</option></select></div>
+    <div class="row"><button id="dl">Save SVG</button><button id="copy">Copy SVG</button></div>
+    <p class="note" id="msg">Print in non-photo blue, pencil and ink over it, then scan with the blue channel dropped.</p>
+  </fieldset>
+</aside>
+<section id="stage">
+  <canvas id="gl"></canvas>
+  <svg id="tpl" xmlns="http://www.w3.org/2000/svg"></svg>
+  <div id="status">Loading three.js…</div>
+  <div id="thumbs" hidden></div>
+</section>
+</div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
