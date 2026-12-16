@@ -3,3 +3,4 @@ dist/
 *.svg
 !docs/*.svg
 .DS_Store
+target/
