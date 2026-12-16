@@ -169,6 +169,19 @@ pub fn light_image(light: &[Option<f64>]) -> Vec<u8> {
     light.iter().map(|l| match l { None => 255, Some(0.0) => 60, Some(f) => (120.0 + 120.0 * f) as u8 }).collect()
 }
 
+/// Draw a line into a greyscale image, keeping the darker value where lines cross.
+pub fn draw_line(img: &mut [u8], w: usize, h: usize, a: [f64; 2], b: [f64; 2], grey: u8) {
+    let n = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()).ceil().max(1.0) as usize;
+    for i in 0..=n {
+        let t = i as f64 / n as f64;
+        let (x, y) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+        if x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h {
+            let k = y as usize * w + x as usize;
+            img[k] = img[k].min(grey);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

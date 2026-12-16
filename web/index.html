@@ -31,7 +31,12 @@ button:hover{background:#25577f}
 button.on{background:var(--acc);color:#0b2233}
 .chk{display:flex;gap:8px;align-items:center;font-size:13px;min-height:28px}
 #stage{position:relative;background:var(--paper);overflow:hidden}
-#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+#gl,#tpl,#tpl>svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+#tpl{pointer-events:none}
+.seg{display:flex}.seg button{border-radius:0;flex:1}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0}
+.note{font-size:12px;color:var(--mute);margin:6px 0 0}
+details{border-top:1px solid var(--line);padding-top:10px;font-size:13px;color:var(--mute)}
+summary{cursor:pointer;margin-bottom:8px}
 #status{position:absolute;left:12px;bottom:10px;font-size:12px;color:#5d7387;background:#fffc;padding:3px 8px;border-radius:6px}
 </style>
 </head>
@@ -41,9 +46,11 @@ button.on{background:var(--acc);color:#0b2233}
   <h1>Ramshackle towers</h1>
   <p class="sub">Grow a stacked fantasy tower, frame it, then print the construction layers and ink over them by hand.</p>
   <div id="controls"></div>
+  <p class="note" id="msg">Print in non-photo blue, pencil and ink over it, then scan with the blue channel dropped.</p>
 </aside>
 <section id="stage">
   <canvas id="gl"></canvas>
+  <div id="tpl"></div>
   <div id="status">Loading…</div>
 </section>
 </div>

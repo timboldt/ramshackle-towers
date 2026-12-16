@@ -19,10 +19,13 @@ use crate::grammar::{self, Stats};
 use crate::params::Params;
 use crate::prims;
 use crate::raster;
+use crate::svg;
+use crate::template;
 
 pub fn router() -> Router {
     Router::new()
         .route("/api/model", get(model))
+        .route("/api/template", post(template_svg))
         .route("/api/debug/{what}", post(debug_png))
         .fallback_service(ServeDir::new("web"))
 }
@@ -71,13 +74,32 @@ pub struct ViewRequest {
     /// Light direction, degrees around the vertical relative to the camera.
     #[serde(default = "default_az")]
     pub az: f64,
+    /// Line colour, `#rrggbb`.
+    #[serde(default = "default_ink")]
+    pub ink: String,
+}
+
+fn default_ink() -> String {
+    svg::NON_PHOTO_BLUE.into()
+}
+
+/// `POST /api/template`: the drawing template for this view, as SVG.
+async fn template_svg(Json(req): Json<ViewRequest>) -> impl IntoResponse {
+    let svg = template_document(&req.params, &req.camera, req.az, &req.ink, false);
+    ([(header::CONTENT_TYPE, "image/svg+xml")], svg)
+}
+
+/// Build the tower for `par` and draw its template as seen by `cam`.
+pub fn template_document(par: &Params, cam: &Camera, az: f64, ink: &str, background: bool) -> String {
+    let tower = grammar::build(par);
+    svg::render(&template::template(&tower, cam, az), ink, background)
 }
 
 fn default_az() -> f64 {
     -40.0
 }
 
-/// `POST /api/debug/{depth|light}`: the rasterizer's buffers as greyscale PNG.
+/// `POST /api/debug/{depth|light|template}`: the rasterizer's buffers as greyscale PNG.
 async fn debug_png(Path(what): Path<String>, Json(req): Json<ViewRequest>) -> Result<impl IntoResponse, (StatusCode, String)> {
     let png = debug_image(&what, &req.params, &req.camera, req.az).ok_or((StatusCode::NOT_FOUND, format!("unknown debug image {what:?}")))?;
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
@@ -94,9 +116,30 @@ pub fn debug_image(what: &str, par: &Params, cam: &Camera, az: f64) -> Option<Ve
             let (c, r) = scene.sphere();
             raster::light_image(&raster::sunlight(cam, &frame, &tris, cam.sun_dir(az), c, r))
         }
+        "template" => template_preview(&template::template(&grammar::build(par), cam, az)),
         _ => return None,
     };
     Some(raster::png_gray(cam.w, cam.h, &px))
+}
+
+/// Line layers of a template drawn in greys (darker = more important), for viewing without a browser.
+fn template_preview(t: &template::Template) -> Vec<u8> {
+    let mut img = vec![255u8; t.w * t.h];
+    let mut draw = |segs: &[[template::P2; 2]], grey| {
+        for [a, b] in segs {
+            raster::draw_line(&mut img, t.w, t.h, *a, *b, grey);
+        }
+    };
+    draw(&t.hidden, 175);
+    draw(&t.contour, 140);
+    draw(&t.detail, 90);
+    draw(&t.visible, 0);
+    for lp in &t.shadow {
+        for i in 0..lp.len() {
+            raster::draw_line(&mut img, t.w, t.h, lp[i], lp[(i + 1) % lp.len()], 210);
+        }
+    }
+    img
 }
 
 /// Gallery of every primitive in a row, for eyeballing the kit.
