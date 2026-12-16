@@ -2,19 +2,28 @@
 
 use std::time::Instant;
 
-use axum::{Json, Router, extract::Query, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Path, Query},
+    http::{StatusCode, header},
+    response::IntoResponse,
+    routing::{get, post},
+};
 use glam::{DMat4, DVec3};
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Scene, SceneJson, transform_pts, transform_tris};
+use crate::camera::Camera;
 use crate::grammar::{self, Stats};
 use crate::params::Params;
 use crate::prims;
+use crate::raster;
 
 pub fn router() -> Router {
     Router::new()
         .route("/api/model", get(model))
+        .route("/api/debug/{what}", post(debug_png))
         .fallback_service(ServeDir::new("web"))
 }
 
@@ -51,6 +60,43 @@ async fn model(Query(par): Query<Params>, Query(demo): Query<DemoQuery>) -> Json
     };
     let ms = t0.elapsed().as_secs_f64() * 1e3;
     Json(ModelJson { scene: (&scene).into(), modules, stats, ms })
+}
+
+/// What the page sends for anything view-dependent.
+#[derive(Deserialize)]
+pub struct ViewRequest {
+    #[serde(default)]
+    pub params: Params,
+    pub camera: Camera,
+    /// Light direction, degrees around the vertical relative to the camera.
+    #[serde(default = "default_az")]
+    pub az: f64,
+}
+
+fn default_az() -> f64 {
+    -40.0
+}
+
+/// `POST /api/debug/{depth|light}`: the rasterizer's buffers as greyscale PNG.
+async fn debug_png(Path(what): Path<String>, Json(req): Json<ViewRequest>) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let png = debug_image(&what, &req.params, &req.camera, req.az).ok_or((StatusCode::NOT_FOUND, format!("unknown debug image {what:?}")))?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png))
+}
+
+/// Depth or sunlight buffer of the tower for `par` seen by `cam`, as PNG bytes.
+pub fn debug_image(what: &str, par: &Params, cam: &Camera, az: f64) -> Option<Vec<u8>> {
+    let scene = grammar::build(par).scene;
+    let tris = scene.tris();
+    let frame = raster::render_depth(cam, &tris);
+    let px = match what {
+        "depth" => raster::depth_image(&frame),
+        "light" => {
+            let (c, r) = scene.sphere();
+            raster::light_image(&raster::sunlight(cam, &frame, &tris, cam.sun_dir(az), c, r))
+        }
+        _ => return None,
+    };
+    Some(raster::png_gray(cam.w, cam.h, &px))
 }
 
 /// Gallery of every primitive in a row, for eyeballing the kit.

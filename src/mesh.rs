@@ -118,6 +118,11 @@ impl Scene {
         (lo, hi)
     }
 
+    /// Every triangle of every piece, in piece order.
+    pub fn tris(&self) -> Vec<Tri> {
+        self.pieces.iter().flat_map(|p| p.tris.iter().copied()).collect()
+    }
+
     /// Bounding sphere of the bounding box, used to frame the camera.
     pub fn sphere(&self) -> (DVec3, f64) {
         let (lo, hi) = self.bounds();
