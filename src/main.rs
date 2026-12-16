@@ -1,7 +1,8 @@
 use std::time::Instant;
 
-use clap::{Parser, Subcommand};
-use towers::{grammar, params::Params};
+use clap::{Args, Parser, Subcommand};
+use glam::DVec3;
+use towers::{camera::Camera, grammar, params::Params};
 
 #[derive(Parser)]
 #[command(about = "Ramshackle towers: procedural stacked towers and drawing templates")]
@@ -26,6 +27,48 @@ enum Cmd {
         /// Parameter overrides, e.g. overhang=1.2 towers=0.4
         overrides: Vec<String>,
     },
+    /// Write the rasterizer's depth or sunlight buffer as a PNG (debugging aid)
+    DebugPng {
+        /// depth or light
+        #[arg(long, default_value = "light")]
+        what: String,
+        #[command(flatten)]
+        view: ViewArgs,
+    },
+}
+
+/// A view of a tower, framed the way the page frames it on first load.
+#[derive(Args)]
+struct ViewArgs {
+    #[arg(long)]
+    out: std::path::PathBuf,
+    #[arg(long, default_value_t = 900)]
+    w: usize,
+    #[arg(long, default_value_t = 1000)]
+    h: usize,
+    /// Lens angle in degrees: small is nearly flat elevation, large is dramatic perspective
+    #[arg(long, default_value_t = 30.0)]
+    fov: f64,
+    /// Light direction, degrees around the vertical relative to the camera
+    #[arg(long, default_value_t = -40.0, allow_hyphen_values = true)]
+    az: f64,
+    /// Parameter overrides, e.g. seed=77 overhang=1.2
+    overrides: Vec<String>,
+}
+
+impl ViewArgs {
+    fn params(&self) -> Result<Params, String> {
+        let mut par = Params::default();
+        for kv in &self.overrides {
+            par.set(kv)?;
+        }
+        Ok(par)
+    }
+
+    fn camera(&self, par: &Params) -> Camera {
+        let (c, r) = grammar::build(par).scene.sphere();
+        Camera::framing(c, r, DVec3::new(0.62, 0.34, 1.0), self.fov, self.w, self.h)
+    }
 }
 
 #[tokio::main]
@@ -33,6 +76,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().cmd {
         Cmd::Serve { port } => towers::server::serve(port).await?,
         Cmd::Stats { first, n, overrides } => stats(first, n, &overrides)?,
+        Cmd::DebugPng { what, view } => {
+            let par = view.params()?;
+            let png = towers::server::debug_image(&what, &par, &view.camera(&par), view.az).ok_or(format!("unknown image {what:?}"))?;
+            std::fs::write(&view.out, png)?;
+        }
     }
     Ok(())
 }

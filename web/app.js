@@ -13,13 +13,14 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf3f1ec);
 scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8476, 1.4));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.position.set(5, 10, 7);
-scene.add(sun);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
+scene.add(sun, sun.target);
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 5000);
 const controls = new OrbitControls(camera, canvas);
-controls.addEventListener('change', draw);
+controls.addEventListener('change', () => { fitDepthRange(); draw(); });
 
-let group = null, sphere = null, framed = false;
+let group = null, sphere = null, framed = false, W = 2, H = 2;
+const V = {fov: 30, az: -40}; // view settings: not part of the model
 
 /* ---------- controls: each maps 1:1 onto a field of Params in src/params.rs ---------- */
 const P = {seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
@@ -37,13 +38,24 @@ $('controls').innerHTML =
     `<label class="r">${label}<output id="o-${k}">${P[k]}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${P[k]}"></label>`).join('') +
   `</fieldset>
    <fieldset><legend>View</legend>
+   <label class="r">Perspective (lens angle)<output id="o-fov">${V.fov}°</output><input type="range" id="fov" min="3" max="75" step="1" value="${V.fov}"></label>
+   <label class="r">Light direction<output id="o-az">${V.az}°</output><input type="range" id="az" min="-90" max="90" step="5" value="${V.az}"></label>
    <label class="chk"><input type="checkbox" id="showEdges"><span>Show crease edges and lines</span></label>
-   </fieldset>`;
+   </fieldset>
+   <details><summary>Debug</summary><div class="row">
+   <button data-debug="depth">Depth buffer</button><button data-debug="light">Sun/shadow buffer</button></div></details>`;
 let regenT = 0;
 const regen = () => { clearTimeout(regenT); regenT = setTimeout(load, 60); };
 for (const [k] of SLIDERS) {
   $(k).addEventListener('input', e => { P[k] = +e.target.value; $('o-' + k).textContent = e.target.value; regen(); });
 }
+$('fov').addEventListener('input', e => { V.fov = +e.target.value; $('o-fov').textContent = V.fov + '°'; frame(); draw(); });
+$('az').addEventListener('input', e => { V.az = +e.target.value; $('o-az').textContent = V.az + '°'; draw(); });
+document.querySelectorAll('[data-debug]').forEach(b => b.addEventListener('click', async () => {
+  const res = await fetch('/api/debug/' + b.dataset.debug, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(viewRequest())});
+  if (!res.ok) { status.textContent = 'Debug request failed: ' + res.status; return; }
+  window.open(URL.createObjectURL(await res.blob()), '_blank');
+}));
 $('showEdges').addEventListener('change', e => {
   const pv = group?.getObjectByName('preview');
   if (pv) { pv.visible = e.target.checked; draw(); }
@@ -51,9 +63,38 @@ $('showEdges').addEventListener('change', e => {
 $('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
 $('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
 
-function draw() { renderer.render(scene, camera); }
+function draw() { placeSun(); renderer.render(scene, camera); }
 
-function frame(dir) {
+/** What the server needs to see what we see. Matches ViewRequest in src/server.rs. */
+function viewRequest() {
+  camera.updateMatrixWorld();
+  return {
+    params: P, az: V.az,
+    camera: {view: [...camera.matrixWorldInverse.elements], proj: [...camera.projectionMatrix.elements], w: W, h: H},
+  };
+}
+
+/** Same rule as Camera::sun_dir in src/camera.rs: camera's horizontal direction turned by az, 50° up. */
+function placeSun() {
+  if (!sphere) return;
+  const c = new THREE.Vector3(...sphere[0]), r = sphere[1];
+  const back = camera.position.clone().sub(controls.target); back.y = 0;
+  if (back.lengthSq() < 1e-12) back.set(0, 0, 1);
+  back.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), V.az * Math.PI / 180);
+  const el = 50 * Math.PI / 180, dir = back.multiplyScalar(Math.cos(el)).add(new THREE.Vector3(0, Math.sin(el), 0));
+  sun.position.copy(c).addScaledVector(dir, r * 3); sun.target.position.copy(c);
+  const sc = sun.shadow.camera;
+  sc.left = sc.bottom = -r * 1.15; sc.right = sc.top = r * 1.15; sc.near = 0.1; sc.far = r * 6; sc.updateProjectionMatrix();
+}
+
+function fitDepthRange() {
+  const d = camera.position.distanceTo(controls.target), r = sphere ? sphere[1] : 10;
+  camera.near = Math.max(0.1, d - r * 3); camera.far = d + r * 4; camera.updateProjectionMatrix();
+}
+
+/** Look at the model from `dir` (default: current direction), filling the frame. Mirrors Camera::framing. */
+function frame(dir = camera.position.clone().sub(controls.target).normalize()) {
+  camera.fov = V.fov;
   const [c, r] = sphere, center = new THREE.Vector3(...c);
   const vf = camera.fov * Math.PI / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
   const dist = r * 1.06 / Math.sin(Math.min(vf, hf) / 2);
@@ -77,7 +118,9 @@ async function load() {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3));
     g.computeVertexNormals();
-    group.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({color: MAT_COLOR[mesh.mat]})));
+    const m3 = new THREE.Mesh(g, new THREE.MeshLambertMaterial({color: MAT_COLOR[mesh.mat]}));
+    m3.castShadow = m3.receiveShadow = true;
+    group.add(m3);
   }
   // Preview of what the template will trace: crease edges plus annotation lines.
   const preview = new THREE.Group();
@@ -99,7 +142,8 @@ async function load() {
 }
 
 new ResizeObserver(() => {
-  const r = stage.getBoundingClientRect(), W = Math.max(2, r.width | 0), H = Math.max(2, r.height | 0);
+  const r = stage.getBoundingClientRect();
+  W = Math.max(2, r.width | 0); H = Math.max(2, r.height | 0);
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(W, H, false);
   camera.aspect = W / H; camera.updateProjectionMatrix();
