@@ -3,7 +3,7 @@
 
 use std::f64::consts::TAU;
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 
 use crate::mesh::{Tri, orient, quad};
 
@@ -111,6 +111,106 @@ pub fn beam(p: DVec3, q: DVec3, t: f64) -> Vec<Tri> {
     out
 }
 
+/// Upright prism over the convex plan polygon `poly` (x, z), from y = `y0` up to `y1`. Built in
+/// place (world space); any winding of `poly` works.
+pub fn prism(poly: &[DVec2], y0: f64, y1: f64) -> Vec<Tri> {
+    let n = poly.len();
+    let c = poly.iter().copied().sum::<DVec2>() / n as f64;
+    let inside = v(c.x, (y0 + y1) / 2.0, c.y);
+    let at = |p: DVec2, y: f64| v(p.x, y, p.y);
+    let mut out = Vec::with_capacity(4 * n);
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        quad(&mut out, at(a, y0), at(b, y0), at(b, y1), at(a, y1), inside);
+    }
+    for i in 1..n - 1 {
+        for y in [y0, y1] {
+            out.push(orient([at(poly[0], y), at(poly[i], y), at(poly[i + 1], y)], inside));
+        }
+    }
+    out
+}
+
+/// Sloped block: rises from (0, 0) to (`run`, `rise`) along +x, `w` wide in z (centred), with
+/// its underside `drop` below the low end (0 gives a wedge whose underside is y = 0).
+pub fn wedge(run: f64, rise: f64, w: f64, drop: f64) -> Vec<Tri> {
+    let hz = w / 2.0;
+    let mut prof = vec![(0.0, 0.0), (run, rise), (run, -drop)];
+    if drop > 0.0 {
+        prof.push((0.0, -drop));
+    }
+    let cx = prof.iter().map(|p| p.0).sum::<f64>() / prof.len() as f64;
+    let cy = prof.iter().map(|p| p.1).sum::<f64>() / prof.len() as f64;
+    let inside = v(cx, cy, 0.0);
+    let mut out = Vec::new();
+    let m = prof.len();
+    for i in 0..m {
+        let (a, b) = (prof[i], prof[(i + 1) % m]);
+        quad(&mut out, v(a.0, a.1, -hz), v(b.0, b.1, -hz), v(b.0, b.1, hz), v(a.0, a.1, hz), inside);
+    }
+    for i in 1..m - 1 {
+        for z in [-hz, hz] {
+            out.push(orient([v(prof[0].0, prof[0].1, z), v(prof[i].0, prof[i].1, z), v(prof[i + 1].0, prof[i + 1].1, z)], inside));
+        }
+    }
+    out
+}
+
+/// [`quad`], leaving out triangles with a repeated corner (where a profile meets its base).
+fn quad_nz(out: &mut Vec<Tri>, a: DVec3, b: DVec3, c: DVec3, d: DVec3, inside: DVec3) {
+    for t in [[a, b, c], [a, c, d]] {
+        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+            out.push(orient(t, inside));
+        }
+    }
+}
+
+/// A straight run of stair flights and landings as one solid: the top follows `profile` (points
+/// (x, y) with x increasing, flights as slopes and landings as level stretches), the underside is
+/// y = `base`, and it is `w` wide in z (centred). One solid, so a run draws as a single slab
+/// rather than a block per flight; treads are drawn as lines by the caller (plan decision 8).
+pub fn stair_run(profile: &[(f64, f64)], w: f64, base: f64) -> Vec<Tri> {
+    let hz = w / 2.0;
+    let mut out = Vec::new();
+    let m = profile.len();
+    let (x0, x1) = (profile[0].0, profile[m - 1].0);
+    let mid = profile.iter().map(|p| p.1).sum::<f64>() / m as f64;
+    // Each strip below one profile segment: its own inside point, so a strip's faces face out of it.
+    for i in 0..m - 1 {
+        let ((xa, ya), (xb, yb)) = (profile[i], profile[i + 1]);
+        let inside = v((xa + xb) / 2.0, (base + (ya + yb) / 2.0) / 2.0, 0.0);
+        quad_nz(&mut out, v(xa, ya, -hz), v(xb, yb, -hz), v(xb, yb, hz), v(xa, ya, hz), inside);
+        quad_nz(&mut out, v(xa, base, -hz), v(xb, base, -hz), v(xb, base, hz), v(xa, base, hz), inside);
+        for z in [-hz, hz] {
+            quad_nz(&mut out, v(xa, base, z), v(xb, base, z), v(xb, yb, z), v(xa, ya, z), inside);
+        }
+    }
+    let inside = v((x0 + x1) / 2.0, (base + mid) / 2.0, 0.0);
+    for (x, y) in [profile[0], profile[m - 1]] {
+        quad_nz(&mut out, v(x, base, -hz), v(x, base, hz), v(x, y, hz), v(x, y, -hz), inside);
+    }
+    out
+}
+
+/// Tread lines across a flight from (x0, y0) to (x1, y1) in a [`stair_run`]'s frame, `w` wide:
+/// a few, not one per step.
+pub fn tread_lines(x0: f64, y0: f64, x1: f64, y1: f64, w: f64, risers: usize) -> Vec<Vec<DVec3>> {
+    let n = (risers / 5).clamp(1, 4);
+    let lift = DVec3::new(-(y1 - y0), x1 - x0, 0.0).normalize() * 0.03;
+    (1..=n)
+        .map(|i| {
+            let f = i as f64 / (n + 1) as f64;
+            let (x, y) = (x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+            vec![v(x, y, -w / 2.0) + lift, v(x, y, w / 2.0) + lift]
+        })
+        .collect()
+}
+
+/// A ramp: the same sloped block as a stair, with no tread lines.
+pub fn ramp(run: f64, rise: f64, w: f64, drop: f64) -> Vec<Tri> {
+    wedge(run, rise, w, drop)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;
@@ -150,6 +250,10 @@ pub(crate) mod tests {
         }
     }
 
+    fn prism_area(p: &[DVec2]) -> f64 {
+        (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>().abs() / 2.0
+    }
+
     #[test]
     fn primitives_are_closed_and_outward() {
         check("cuboid", cuboid(1.0, 2.0, 0.5), 4.0);
@@ -163,6 +267,15 @@ pub(crate) mod tests {
         check("gable", g, 4.0);
         let (g, _) = roof(2.0, 4.0, 1.0, 1.0, false, 0.0);
         check("gable swapped", g, 4.0);
+        // Stair and ramp: trapezoid profile run*drop + run*rise/2, times width; or a bare wedge.
+        // A flight, a landing and a flight over a base 1 below the start.
+        let prof = [(0.0, 0.0), (2.0, 1.0), (3.0, 1.0), (5.0, 2.0)];
+        check("stair run", stair_run(&prof, 1.5, -1.0), (2.0 * 1.5 + 1.0 * 2.0 + 2.0 * 2.5) * 1.5);
+        check("ramp", ramp(10.0, 2.0, 3.0, 0.0), 10.0 * 3.0);
+        let quad = [DVec2::new(0.0, 0.0), DVec2::new(3.0, 0.0), DVec2::new(3.0, 2.0), DVec2::new(1.0, 2.5)];
+        check("prism", prism(&quad, -1.0, 1.0), prism_area(&quad) * 2.0);
+        let rev: Vec<DVec2> = quad.iter().rev().copied().collect();
+        check("prism reversed", prism(&rev, -1.0, 1.0), prism_area(&quad) * 2.0);
         // Hip: prism minus two corner pyramids; just require closed and positive.
         let (h, _) = roof(4.0, 2.0, 1.0, 1.0, true, 0.0);
         assert_closed(&h);

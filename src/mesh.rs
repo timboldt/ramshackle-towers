@@ -33,6 +33,8 @@ pub enum Kind {
     Stilt,
     Chimney,
     Balcony,
+    /// Crag stairs, ramps, landings and piers.
+    Stair,
 }
 
 /// A solid made of triangles.

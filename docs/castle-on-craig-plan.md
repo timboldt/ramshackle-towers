@@ -73,7 +73,15 @@ Do one milestone per session. Each ends with `cargo test`, `cargo clippy --all-t
 - Tests: the mesh is closed and outward (`assert_closed`, positive volume); tier tops are flat; the summit is highest; nesting holds (each ring plus its face run and minimum terrace width sits inside the ring below, per angle); on the town flank, each ring is at least the width decision 1 requires.
 - Widths are checked radially. Perpendicular width can be less where an outline edge runs oblique to the radius, so M3 must check strips by true distance when it cuts them.
 
-### M2: Circulation
+### M2: Circulation (done)
+As built (`src/crag/paths.rs`):
+- Each climb stands on the lower terrace in bands square to the face's base line, innermost first. Flights run along the base line (risers ≤ 0.18 on 0.28 treads, 32.7°; a 0.20/0.25 stair at 38.7° only when the gentle one cannot fit), with 1.5 m landings on straight runs and a landing block at every column corner. A climb too long for its columns switches back onto the next band out, up to `MAX_LEGS` = 4 legs; the top leg is always on the innermost band, and a pier at its top crosses the face's run to the upper terrace's path band.
+- A climb uses the columns around `town_dir` whose lower ring holds its bands plus path, parapet and 0.5 m spare (and whose upper ring holds a path). Successive climbs alternate direction, starting at a random point along their columns, so walks along the terraces vary in length.
+- Walks run along each tier's path band (inside the parapet line); an alley crosses the house band to each climb's foot. The town gate is on the apron's rim beside the first climb, with an 11° approach ramp down the skirt outside it.
+- Each straight run of flights and landings is one solid (`prims::stair_run`), so a stair draws as one slab with a few tread lines; corner, turn and pier blocks are `prims::prism`. The rock's mid rows stay inside the face's base line so nothing pierces a stair.
+- At the extremes (4 tiers, `crag_height` 140, `town_width` 90) about 2% of seeds leave a climb unrouted; the rest of the slider range routes every seed.
+
+Original spec:
 - **Path graph.** Nodes are landings, with a position and the tier they belong to. Edges are:
   - `Flight`: a stair, at most 40°, at most ~16 risers (~3 m) between landings;
   - `Ramp`: at most 12°, used only on the apron approach and for short rises;

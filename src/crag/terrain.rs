@@ -30,9 +30,11 @@ const APRON_CLIFF: f64 = 4.0;
 /// Large-scale bulge of each ring's width (fraction added, 0..BULGE), so tiers are not concentric.
 const BULGE: f64 = 0.5;
 /// The apron's skirt drops this far below ground level.
-const SKIRT_H: f64 = 5.0;
+pub const SKIRT_H: f64 = 5.0;
 /// Angular half-width of the blend between the town and cliff flanks.
 const FLANK_SOFT: f64 = 30.0 * PI / 180.0;
+/// The face's mid row stays this far inside its base line.
+const FACE_CLEAR: f64 = 0.3;
 /// Annotation lines sit this far off the rock so the depth test sees them.
 const LINE_LIFT: f64 = 0.3;
 
@@ -110,7 +112,7 @@ pub fn build(par: &Params, rng: &mut Rng) -> Terrain {
         tiers_rev.push(Tier { y: ys[i], outer, inner: Some(inner), run });
     }
     tiers_rev.reverse();
-    let layout = Layout { angles, town, tiers: tiers_rev };
+    let layout = Layout { angles, town, tiers: tiers_rev, paths: Default::default() };
 
     // Profile of each column from the summit edge down to the skirt's foot: (radius, height) rows.
     // Each face gets a mid row at a random height fraction with some radial jitter, so faces break
@@ -127,6 +129,8 @@ pub fn build(par: &Params, rng: &mut Rng) -> Terrain {
                 .map(|k| {
                     let t = rng.range(0.35, 0.65);
                     let r = up.outer[k] + (1.0 - t) * up.run[k] + rng.signed() * (0.3 * up.run[k] + 0.5);
+                    // Never past the face's base line: stairs stand against it (decision 5).
+                    let r = r.min(inner[k] - FACE_CLEAR);
                     (r, lo.y + t * rise)
                 })
                 .collect(),

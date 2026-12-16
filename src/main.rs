@@ -123,9 +123,12 @@ fn stats(first: u64, n: u64, overrides: &[String]) -> Result<(), String> {
             }
             Stats::Crag(s) => {
                 if !header {
-                    println!("seed     tiers  height  radius  minTownRing    ms");
+                    println!("seed     tiers  height  radius  minTownRing  flights  ramps  walks  maxGrade  legs  unrouted    ms");
                 }
-                println!("{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {ms:>5.1}", s.tiers, s.height, s.radius, s.min_town_ring);
+                println!(
+                    "{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {:>8} {:>6} {:>6} {:>9.1} {:>5} {:>9} {ms:>5.1}",
+                    s.tiers, s.height, s.radius, s.min_town_ring, s.flights, s.ramps, s.walks, s.max_grade, s.max_legs, s.unrouted
+                );
             }
         }
         header = true;
