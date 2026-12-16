@@ -60,14 +60,14 @@ Bottom-up grammars get detail right and overall shape mediocre. Two fixes:
 ## Roadmap ideas
 
 - [ ] Target-silhouette envelope (parametric shapes first, then a drawn outline).
-- [ ] Style files: move the kit and constants out of `grammar.js` into data.
+- [ ] Style files: move the kit and constants out of `grammar.rs` into data (start from `Params` and the consts at the top of `grammar.rs`).
 - [ ] Light-direction arrow and a cast-shadow-only layer, separate from form shadow.
 - [ ] Ellipse guides: draw the minor axis on cylinder rings.
 - [ ] Page setup: paper size, margins, printed scale bar, seed and parameter footer.
 - [ ] Collision for stilts and balconies.
 - [ ] Space-colonization grower for elven spires.
 - [ ] Cliff-town mode: terraced heightfield, path reinforcement by agents, wall epochs.
-- [ ] Possible port to Bevy/Rust (the grammar is renderer-agnostic; the template pass needs a depth readback).
+- [x] Port to Rust. Done as a single binary serving a thin three.js page; the depth and shadow passes run on a CPU rasterizer, so there is no GPU readback.
 
 ## Related ideas from the same conversation
 
