@@ -150,7 +150,7 @@ const slider = (k, label, min, max, step, val, shown) =>
   `<label class="r">${label}<output id="o-${k}">${shown}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
 $('controls').innerHTML = `
   <fieldset><legend>Structure</legend>
-    <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button></div>
+    <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button><button id="thumbBtn">Thumbnails</button></div>
     ${SLIDERS.map(([k, label, min, max, step]) => slider(k, label, min, max, step, P[k], P[k])).join('')}
   </fieldset>
   <fieldset><legend>View</legend>
@@ -202,6 +202,26 @@ function applyMode() {
   canvas.style.opacity = V.mode === 'overlay' ? '.45' : '1';
   svgBox.style.visibility = V.mode === 'shaded' ? 'hidden' : 'visible';
 }
+
+/* ---------- thumbnails: a sheet of silhouettes to pick a composition from ---------- */
+const thumbs = $('thumbs');
+$('thumbBtn').addEventListener('click', () => {
+  const base = (Math.random() * 1e6) | 0;
+  const d = camera.position.clone().sub(controls.target).normalize();
+  const seeds = Array.from({length: 12}, (_, i) => base + i * 7919);
+  thumbs.innerHTML = '<div class="hd"><span>Pick a silhouette</span><button id="thClose">Close</button></div>' +
+    seeds.map(sd => {
+      const q = new URLSearchParams({...P, seed: sd, dx: d.x, dy: d.y, dz: d.z, fov: V.fov});
+      return `<figure tabindex="0" data-seed="${sd}"><img alt="Silhouette for seed ${sd}" src="/api/thumb?${q}"><figcaption>seed ${sd}</figcaption></figure>`;
+    }).join('');
+  thumbs.hidden = false;
+  $('thClose').onclick = () => { thumbs.hidden = true; };
+  thumbs.querySelectorAll('figure').forEach(fg => {
+    const go = () => { P.seed = +fg.dataset.seed; $('seed').value = P.seed; thumbs.hidden = true; load(); };
+    fg.onclick = go;
+    fg.onkeydown = e => { if (e.key === 'Enter') go(); };
+  });
+});
 
 /* ---------- export ---------- */
 /** The current template with switched-off layers removed, on a white background. */

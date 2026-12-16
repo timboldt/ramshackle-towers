@@ -4,53 +4,66 @@ Procedurally grow whimsical stacked fantasy towers in 3D, then export the chosen
 
 The generator does structure, proportion and perspective. You do the line quality, the texture and the whimsy.
 
-![Shaded models for three seeds](docs/shaded-examples.png)
-![Template layers for seed 77](docs/template-example.png)
+![Template line layers for seed 77](docs/template-example.png)
+![Sunlight and cast shadows for seed 77](docs/sunlight-example.png)
 
 ## Run
 
+Everything is one Rust binary. No npm: the page loads three.js from a CDN only to display the model.
+
 ```sh
-npm install
-npm run dev          # http://localhost:5173
-npm run stats        # headless grammar check: modules placed / rejection counts per seed
-npm run stats -- 100 20 overhang=1.2 towers=0.4
-npm run build        # static site in dist/ (relative paths, GitHub Pages friendly)
-npm run single       # dist/tower.html, one self-contained file with three.js inlined
+cargo run --release -- serve                    # http://localhost:8080 (run from the repo root)
+cargo run --release -- stats --n 100            # headless grammar check: modules placed / rejections per seed
+cargo run --release -- stats --n 100 overhang=1.2 towers=0.4
+cargo run --release -- svg --out t.svg seed=77 --fov 40 --az -20
+cargo run --release -- debug-png --what template --out t.png seed=77   # also: depth, light
+cargo test
 ```
+
+`web/` is served from disk, so edits to the page need only a browser reload. Changes to Rust need the server restarted.
 
 ## Layout
 
 | File | What it does |
 |---|---|
-| `src/geometry.js` | RNG, triangle-soup helpers, roof/box/tower module builders, OBBs, crease and smooth edge extraction |
-| `src/grammar.js` | `build(params)`, the stacking grammar: rock, root house, placement loop, supports, decorations |
-| `src/template.js` | `renderTemplate(ctx)`: depth and shadow passes, hidden-line classification, shadow-zone tracing, horizon/VP guides, SVG layer output |
-| `src/main.js` | Renderer, orbit camera with dolly-zoom lens slider, UI, thumbnails, SVG export |
-| `scripts/stats.mjs` | Runs the grammar in Node with no GPU |
+| `src/params.rs` | `Params`: the knobs (seed, count, overhang, towers, wobble, stilt), shared by server, CLI and page |
+| `src/rng.rs` | Seeded RNG. All randomness comes from here |
+| `src/mesh.rs` | Triangle soup types (`Tri`, `Piece`, `Line`, `Scene`), `orient`/`quad`, JSON wire format |
+| `src/prims.rs` | Primitive solids: cuboid, cylinder, cone, gable/hip roof, beam |
+| `src/collide.rs` | Oriented boxes (separating axis test) and front-face ray queries |
+| `src/grammar.rs` | `build(&Params)`, the stacking grammar: rock, root house, placement modes, supports, decorations |
+| `src/edges.rs` | Crease and smooth (silhouette-candidate) edge extraction |
+| `src/camera.rs` | Camera from three.js matrices, framing, projection, sun direction |
+| `src/raster.rs` | CPU depth buffer, shadow map, sunlight buffer, PNG output |
+| `src/template.rs` | Visible/hidden line splitting, shadow-zone tracing (marching squares + RDP), horizon and VPs |
+| `src/svg.rs` | Layered SVG output |
+| `src/server.rs` | axum routes: `GET /api/model`, `POST /api/template`, `GET /api/thumb`, `POST /api/debug/{depth,light,template}` |
+| `src/main.rs` | CLI: `serve`, `stats`, `svg`, `debug-png` |
+| `web/` | The page: orbit view, sliders, template overlay, layer toggles, SVG export, thumbnails |
 | `docs/design.md` | Design notes, ideas and roadmap |
 
 ## How it works
 
-**Grammar.** A jagged rock gets a stone root house on top. Then, until the module count is reached, the generator picks a host (weighted toward higher, less crowded modules) and proposes a child box or tower in one of four modes:
-- `terrace`: sits on the host; the host's roof is removed.
-- `top`: sits on a host that is already roofless.
-- `stilts`: perches above the host's ridge.
-- `side`: hangs off an outward-facing wall at some height.
+**Grammar.** A jagged rock gets a stone root house on top. Then, until the module count is reached, the generator picks a host (weighted toward higher, less crowded houses) and proposes a child house or tower in one of four modes:
+- `Terrace`: sits on the host; the host's roof is removed.
+- `Top`: sits on a host that is already roofless.
+- `Stilts`: perches above the host's ridge.
+- `Side`: hangs off an outward-facing wall at some height.
 
 A proposal is rejected if its oriented box hits any module other than its host. Each bottom corner then looks for support:
 1. Something within 0.15 below: it rests there.
 2. Otherwise a vertical ray, up to the max stilt length: a stilt.
-3. Otherwise a 50°-ish diagonal ray back toward the host: a brace.
+3. Otherwise a ~50° diagonal ray back toward the host: a brace.
 4. Otherwise the module is rejected.
 
 That rule (always visibly supported, never adequately) is the source of the whimsy.
 
-**Template.** Every mesh is kept as world-space triangles. Edges are crease edges (dihedral angle > 25°, view-independent) or smooth edges, which are emitted only when they are silhouettes for the current camera. Each line is sampled every ~2.5 px in screen space against a float depth pass and split into visible and hidden runs, with a 3×3 max-depth neighbourhood and a small epsilon. Shadow zones come from a shadow-mapped Lambert pass, thresholded, traced with marching squares and simplified with RDP. Windows, rails, floor lines and rock contours are 3D polylines run through the same visibility test.
+**Template.** The page sends its camera matrices; the server renders a CPU depth buffer at the page's size. Edges are crease edges (dihedral angle > 25°, view-independent) or smooth edges, which are drawn only where they are silhouettes for the current eye. Each line is sampled every ~2.5 px and split into visible and hidden runs, comparing against the deepest depth in a 3×3 neighbourhood plus a small tolerance. Shadow zones come from a shadow map plus Lambert facing, traced with marching squares on a 2 px grid and simplified with RDP. Windows, rails, floor lines and rock contours are 3D polylines run through the same visibility test.
 
 ## Known limitations
 
 - **No CSG.** Intersecting pieces (roof into wall, chimney through roof) keep their own lines, which are hidden where buried but not trimmed at the intersection.
-- **Visibility tolerance.** It's tuned for this scene scale (~10–20 units). Very small or very large scenes need `eps` in `template.js` retuned.
+- **Visibility tolerance.** It's tuned for this scene scale (~10–20 units). Very small or very large scenes need `EPS_ABS`/`EPS_REL` in `template.rs` retuned.
 - **Shadow-zone resolution.** Traced on a 2 px grid, so very thin slivers are dropped by an area filter.
 - **Collision.** It only checks module bodies, not stilts or balconies, so a stilt can pass through a neighbour.
-- **`side` mode crowding.** It wastes tries. Typical runs need 50–200 tries for 16 modules (see `npm run stats`).
+- **Near plane.** The rasterizer skips triangles behind the eye rather than clipping them; framing keeps the whole model in front, but zooming inside it will drop pieces.

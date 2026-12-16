@@ -1,6 +1,6 @@
-node_modules/
-dist/
+target/
 *.svg
 !docs/*.svg
+*.png
+!docs/*.png
 .DS_Store
-target/

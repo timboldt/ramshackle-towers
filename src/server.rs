@@ -26,6 +26,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/api/model", get(model))
         .route("/api/template", post(template_svg))
+        .route("/api/thumb", get(thumb))
         .route("/api/debug/{what}", post(debug_png))
         .fallback_service(ServeDir::new("web"))
 }
@@ -120,6 +121,31 @@ pub fn debug_image(what: &str, par: &Params, cam: &Camera, az: f64) -> Option<Ve
         _ => return None,
     };
     Some(raster::png_gray(cam.w, cam.h, &px))
+}
+
+#[derive(Deserialize)]
+struct ThumbQuery {
+    /// View direction (from the model toward the eye).
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    #[serde(default = "default_fov")]
+    fov: f64,
+}
+
+fn default_fov() -> f64 {
+    30.0
+}
+
+/// `GET /api/thumb?seed=..&dx=..&dy=..&dz=..`: a small silhouette PNG for picking a composition.
+async fn thumb(Query(par): Query<Params>, Query(q): Query<ThumbQuery>) -> impl IntoResponse {
+    let scene = grammar::build(&par).scene;
+    let (c, r) = scene.sphere();
+    let dir = DVec3::new(q.dx, q.dy, q.dz).try_normalize().unwrap_or(DVec3::Z);
+    let cam = Camera::framing(c, r, dir, q.fov.clamp(3.0, 75.0), 180, 220);
+    let frame = raster::render_depth(&cam, &scene.tris());
+    let px: Vec<u8> = frame.id.iter().map(|&id| if id == raster::EMPTY { 255 } else { 52 }).collect();
+    ([(header::CONTENT_TYPE, "image/png")], raster::png_gray(cam.w, cam.h, &px))
 }
 
 /// Line layers of a template drawn in greys (darker = more important), for viewing without a browser.
