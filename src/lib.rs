@@ -1,8 +1,10 @@
 pub mod camera;
 pub mod collide;
+pub mod crag;
 pub mod edges;
 pub mod grammar;
 pub mod mesh;
+pub mod model;
 pub mod params;
 pub mod prims;
 pub mod raster;

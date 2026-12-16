@@ -2,9 +2,21 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Which generator builds the scene.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// The stacking grammar (`grammar.rs`): whimsical towers on a rock.
+    #[default]
+    Tower,
+    /// A town on a terraced crag, crowned by a castle (`crag/`).
+    Crag,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Params {
+    pub mode: Mode,
     pub seed: u64,
     /// Target number of modules (houses and towers).
     pub count: usize,
@@ -20,7 +32,7 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params { seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2 }
+        Params { mode: Mode::Tower, seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2 }
     }
 }
 
@@ -30,6 +42,13 @@ impl Params {
         let (k, v) = kv.split_once('=').ok_or_else(|| format!("expected key=value, got {kv:?}"))?;
         let num = || v.parse::<f64>().map_err(|e| format!("{k}: {e}"));
         match k {
+            "mode" => {
+                self.mode = match v {
+                    "tower" => Mode::Tower,
+                    "crag" => Mode::Crag,
+                    _ => return Err(format!("mode: expected tower or crag, got {v:?}")),
+                }
+            }
             "seed" => self.seed = v.parse().map_err(|e| format!("seed: {e}"))?,
             "count" => self.count = v.parse().map_err(|e| format!("count: {e}"))?,
             "overhang" => self.overhang = num()?,

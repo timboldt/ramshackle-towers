@@ -15,7 +15,7 @@ use tower_http::services::ServeDir;
 
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Scene, SceneJson, transform_pts, transform_tris};
 use crate::camera::Camera;
-use crate::grammar::{self, Stats};
+use crate::model::{self, Stats};
 use crate::params::Params;
 use crate::prims;
 use crate::raster;
@@ -48,22 +48,23 @@ struct DemoQuery {
 struct ModelJson {
     #[serde(flatten)]
     scene: SceneJson,
-    modules: usize,
-    stats: Stats,
+    /// One-line summary for the status bar.
+    summary: String,
+    stats: Option<Stats>,
     ms: f64,
 }
 
-/// `GET /api/model?seed=..&count=..`: the tower's meshes and lines. Unknown query keys are ignored.
+/// `GET /api/model?mode=..&seed=..`: the scene's meshes and lines. Unknown query keys are ignored.
 async fn model(Query(par): Query<Params>, Query(demo): Query<DemoQuery>) -> Json<ModelJson> {
     let t0 = Instant::now();
-    let (scene, modules, stats) = if demo.demo.as_deref() == Some("kit") {
-        (kit_scene(), 0, Stats::default())
+    let (scene, summary, stats) = if demo.demo.as_deref() == Some("kit") {
+        (kit_scene(), "primitive kit".to_string(), None)
     } else {
-        let t = grammar::build(&par);
-        (t.scene, t.modules.len(), t.stats)
+        let m = model::build(&par);
+        (m.scene, m.stats.summary(), Some(m.stats))
     };
     let ms = t0.elapsed().as_secs_f64() * 1e3;
-    Json(ModelJson { scene: (&scene).into(), modules, stats, ms })
+    Json(ModelJson { scene: (&scene).into(), summary, stats, ms })
 }
 
 /// What the page sends for anything view-dependent.
@@ -90,10 +91,10 @@ async fn template_svg(Json(req): Json<ViewRequest>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/svg+xml")], svg)
 }
 
-/// Build the tower for `par` and draw its template as seen by `cam`.
+/// Build the scene for `par` and draw its template as seen by `cam`.
 pub fn template_document(par: &Params, cam: &Camera, az: f64, ink: &str, background: bool) -> String {
-    let tower = grammar::build(par);
-    svg::render(&template::template(&tower, cam, az), ink, background)
+    let m = model::build(par);
+    svg::render(&template::template(&m.scene, m.guide_yaw, cam, az), ink, background)
 }
 
 fn default_az() -> f64 {
@@ -106,9 +107,10 @@ async fn debug_png(Path(what): Path<String>, Json(req): Json<ViewRequest>) -> Re
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
-/// Depth or sunlight buffer of the tower for `par` seen by `cam`, as PNG bytes.
+/// Depth or sunlight buffer of the scene for `par` seen by `cam`, as PNG bytes.
 pub fn debug_image(what: &str, par: &Params, cam: &Camera, az: f64) -> Option<Vec<u8>> {
-    let scene = grammar::build(par).scene;
+    let m = model::build(par);
+    let scene = &m.scene;
     let tris = scene.tris();
     let frame = raster::render_depth(cam, &tris);
     let px = match what {
@@ -117,7 +119,7 @@ pub fn debug_image(what: &str, par: &Params, cam: &Camera, az: f64) -> Option<Ve
             let (c, r) = scene.sphere();
             raster::light_image(&raster::sunlight(cam, &frame, &tris, cam.sun_dir(az), c, r))
         }
-        "template" => template_preview(&template::template(&grammar::build(par), cam, az)),
+        "template" => template_preview(&template::template(scene, m.guide_yaw, cam, az)),
         _ => return None,
     };
     Some(raster::png_gray(cam.w, cam.h, &px))
@@ -139,7 +141,7 @@ fn default_fov() -> f64 {
 
 /// `GET /api/thumb?seed=..&dx=..&dy=..&dz=..`: a small silhouette PNG for picking a composition.
 async fn thumb(Query(par): Query<Params>, Query(q): Query<ThumbQuery>) -> impl IntoResponse {
-    let scene = grammar::build(&par).scene;
+    let scene = model::build(&par).scene;
     let (c, r) = scene.sphere();
     let dir = DVec3::new(q.dx, q.dy, q.dz).try_normalize().unwrap_or(DVec3::Z);
     let cam = Camera::framing(c, r, dir, q.fov.clamp(3.0, 75.0), 180, 220);

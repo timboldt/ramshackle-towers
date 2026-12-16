@@ -8,13 +8,15 @@ use glam::{DQuat, DVec3};
 
 use crate::camera::Camera;
 use crate::edges::edges;
-use crate::grammar::Tower;
-use crate::mesh::Cat;
+use crate::mesh::{Cat, Scene};
 use crate::raster::{self, Frame};
 
 /// Visibility tolerance: a sample is visible if it is no deeper than the surface in front of it
-/// plus this many world units, plus a depth-proportional share. Tuned for scenes ~10–20 units across.
+/// plus an absolute margin, plus a depth-proportional share. The absolute margin is EPS_ABS, or
+/// the scene radius times EPS_ABS_PER_RADIUS if larger, so it grows with metre-scale scenes while
+/// tower scenes (radius 9–31) keep exactly 0.05.
 const EPS_ABS: f64 = 0.05;
+const EPS_ABS_PER_RADIUS: f64 = EPS_ABS / 40.0;
 const EPS_REL: f64 = 2e-4;
 /// Sample spacing along each line, in pixels.
 const STEP_PX: f64 = 2.5;
@@ -53,8 +55,11 @@ pub enum Guide {
     VpOffPage { name: &'static str, edge: P2, angle: f64, pages_away: f64 },
 }
 
-pub fn template(tower: &Tower, cam: &Camera, az: f64) -> Template {
-    let scene = &tower.scene;
+/// Draw `scene` as seen by `cam`. `guide_yaw` orients the vanishing-point guides (the yaw of the
+/// building whose axes the artist should rule from). `az` is the light direction.
+pub fn template(scene: &Scene, guide_yaw: f64, cam: &Camera, az: f64) -> Template {
+    let (c, r) = scene.sphere();
+    let eps = EPS_ABS.max(r * EPS_ABS_PER_RADIUS);
     let tris = scene.tris();
     let frame = raster::render_depth(cam, &tris);
     let mut t = Template { w: cam.w, h: cam.h, ..Default::default() };
@@ -62,10 +67,10 @@ pub fn template(tower: &Tower, cam: &Camera, az: f64) -> Template {
     for pc in &scene.pieces {
         let e = edges(&pc.tris);
         for [a, b] in e.crease {
-            trace(cam, &frame, a, b, &mut t.visible, Some(&mut t.hidden));
+            trace(cam, &frame, eps, a, b, &mut t.visible, Some(&mut t.hidden));
         }
         for s in e.smooth.iter().filter(|s| s.is_silhouette(eye)) {
-            trace(cam, &frame, s.a, s.b, &mut t.visible, Some(&mut t.hidden));
+            trace(cam, &frame, eps, s.a, s.b, &mut t.visible, Some(&mut t.hidden));
         }
     }
     for l in &scene.lines {
@@ -74,19 +79,18 @@ pub fn template(tower: &Tower, cam: &Camera, az: f64) -> Template {
             Cat::Detail => &mut t.detail,
         };
         for w in l.pts.windows(2) {
-            trace(cam, &frame, w[0], w[1], out, None);
+            trace(cam, &frame, eps, w[0], w[1], out, None);
         }
     }
-    let (c, r) = scene.sphere();
     let light = raster::sunlight(cam, &frame, &tris, cam.sun_dir(az), c, r);
     t.shadow = shadow_zones(&light, cam.w, cam.h);
-    t.guides = guides(cam, tower.root_yaw());
+    t.guides = guides(cam, guide_yaw);
     t
 }
 
 /// Is a point at pixel (x, y) and view depth `vz` in front of what the depth buffer holds?
 /// Uses the deepest of the 3×3 neighbourhood so lines on silhouettes and creases count as visible.
-fn visible(f: &Frame, x: f64, y: f64, vz: f64) -> bool {
+fn visible(f: &Frame, eps: f64, x: f64, y: f64, vz: f64) -> bool {
     let (ix, iy) = (x.floor() as i64, y.floor() as i64);
     if ix < 0 || iy < 0 || ix >= f.w as i64 || iy >= f.h as i64 {
         return true;
@@ -100,11 +104,11 @@ fn visible(f: &Frame, x: f64, y: f64, vz: f64) -> bool {
             }
         }
     }
-    vz <= deepest + EPS_ABS + vz * EPS_REL
+    vz <= deepest + eps + vz * EPS_REL
 }
 
 /// Sample segment a–b in screen space and push its visible runs to `vis` and hidden runs to `hid`.
-fn trace(cam: &Camera, f: &Frame, a: DVec3, b: DVec3, vis: &mut Vec<[P2; 2]>, mut hid: Option<&mut Vec<[P2; 2]>>) {
+fn trace(cam: &Camera, f: &Frame, eps: f64, a: DVec3, b: DVec3, vis: &mut Vec<[P2; 2]>, mut hid: Option<&mut Vec<[P2; 2]>>) {
     let (pa, pb) = (cam.project(a), cam.project(b));
     if pa.z <= 0.0 || pb.z <= 0.0 {
         return;
@@ -124,12 +128,12 @@ fn trace(cam: &Camera, f: &Frame, a: DVec3, b: DVec3, vis: &mut Vec<[P2; 2]>, mu
         }
     };
     let mut prev = pa;
-    let mut prev_vis = visible(f, pa.x, pa.y, pa.z);
+    let mut prev_vis = visible(f, eps, pa.x, pa.y, pa.z);
     let mut start = [pa.x, pa.y];
     for k in 1..=n {
         // Sample along the 3D segment, so depth along it is perspective-correct.
         let q = if k == n { pb } else { cam.project(a.lerp(b, k as f64 / n as f64)) };
-        let qv = visible(f, q.x, q.y, q.z);
+        let qv = visible(f, eps, q.x, q.y, q.z);
         if qv != prev_vis {
             let mid = [(prev.x + q.x) / 2.0, (prev.y + q.y) / 2.0];
             emit(start, mid, prev_vis);
@@ -313,7 +317,7 @@ mod tests {
         let tower = crate::grammar::build(&crate::params::Params::default());
         let (c, r) = tower.scene.sphere();
         let cam = Camera::framing(c, r, DVec3::new(0.62, 0.34, 1.0), 30.0, 600, 700);
-        let t = template(&tower, &cam, -40.0);
+        let t = template(&tower.scene, tower.root_yaw(), &cam, -40.0);
         for (name, n) in [("visible", t.visible.len()), ("hidden", t.hidden.len()), ("contour", t.contour.len()), ("detail", t.detail.len()), ("shadow", t.shadow.len()), ("guides", t.guides.len())] {
             assert!(n > 0, "empty layer {name}");
         }

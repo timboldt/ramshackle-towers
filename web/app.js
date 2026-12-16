@@ -8,7 +8,7 @@ const stage = $('stage'), canvas = $('gl'), svgBox = $('tpl'), status = $('statu
 
 /* ---------- state ---------- */
 // Model parameters: each maps 1:1 onto a field of Params in src/params.rs.
-const P = {seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
+const P = {mode: 'tower', seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
 // View settings: not part of the model.
 const V = {fov: 30, az: -40, ink: '#6fc3ea', mode: 'overlay'};
 const LAYERS = [
@@ -115,7 +115,7 @@ async function load() {
   scene.add(group);
   sphere = m.sphere;
   if (!framed) { frame(new THREE.Vector3(0.62, 0.34, 1).normalize()); framed = true; }
-  status.textContent = `seed ${P.seed} · ${m.modules} modules · ${m.stats.tries} tries · ${m.ms.toFixed(0)} ms`;
+  status.textContent = `seed ${P.seed} · ${m.summary} · ${m.ms.toFixed(0)} ms`;
   draw();
   scheduleTemplate(30);
 }
@@ -139,19 +139,22 @@ async function makeTemplate() {
 }
 
 /* ---------- controls ---------- */
+// [param, label, min, max, step, generator mode it applies to]
 const SLIDERS = [
-  ['count', 'Modules', 3, 32, 1],
-  ['overhang', 'Overhang (plausible to Seuss)', 0, 1.4, 0.05],
-  ['towers', 'Towers', 0, 1, 0.05],
-  ['wobble', 'Wobble', 0, 1.5, 0.05],
-  ['stilt', 'Longest stilt allowed', 0.5, 7, 0.1],
+  ['count', 'Modules', 3, 32, 1, 'tower'],
+  ['overhang', 'Overhang (plausible to Seuss)', 0, 1.4, 0.05, 'tower'],
+  ['towers', 'Towers', 0, 1, 0.05, 'tower'],
+  ['wobble', 'Wobble', 0, 1.5, 0.05, 'tower'],
+  ['stilt', 'Longest stilt allowed', 0.5, 7, 0.1, 'tower'],
 ];
-const slider = (k, label, min, max, step, val, shown) =>
-  `<label class="r">${label}<output id="o-${k}">${shown}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
+const slider = (k, label, min, max, step, val, shown, mode = '') =>
+  `<label class="r"${mode && ` data-for="${mode}"`}>${label}<output id="o-${k}">${shown}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
 $('controls').innerHTML = `
   <fieldset><legend>Structure</legend>
     <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button><button id="thumbBtn">Thumbnails</button></div>
-    ${SLIDERS.map(([k, label, min, max, step]) => slider(k, label, min, max, step, P[k], P[k])).join('')}
+    <div class="row"><select id="genmode" aria-label="Generator">
+      <option value="tower">Ramshackle tower</option><option value="crag">Castle on a crag</option></select></div>
+    ${SLIDERS.map(([k, label, min, max, step, mode]) => slider(k, label, min, max, step, P[k], P[k], mode)).join('')}
   </fieldset>
   <fieldset><legend>View</legend>
     <div class="seg row" role="group" aria-label="View mode"><button data-mode="shaded">3D</button><button data-mode="overlay">Overlay</button><button data-mode="template">Template</button></div>
@@ -176,6 +179,11 @@ for (const [k] of SLIDERS) {
     clearTimeout(regenT); regenT = setTimeout(load, 60);
   });
 }
+function applyGenMode() {
+  document.querySelectorAll('[data-for]').forEach(el => { el.style.display = el.dataset.for === P.mode ? '' : 'none'; });
+}
+$('genmode').addEventListener('change', e => { P.mode = e.target.value; applyGenMode(); framed = false; load(); });
+applyGenMode();
 $('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
 $('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
 $('fov').addEventListener('input', e => { V.fov = +e.target.value; $('o-fov').textContent = V.fov + '°'; frame(); draw(); scheduleTemplate(120); });

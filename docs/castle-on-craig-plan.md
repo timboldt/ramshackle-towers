@@ -1,0 +1,120 @@
+# Castle on a crag: plan
+
+Goal: a generator for a medieval town climbing a terraced rock crag, crowned by a castle, exported through the existing template pipeline (hidden lines, contours, shadow zones, guides), plus image-model conditioning exports.
+
+## Reference
+
+Issue #2 ("Ideas") has two images that set the target:
+
+- **The underdrawing** (blue, non-photo-blue linework): what the template should look like. Massing only: boxes with gable-prism roofs, cylinders with cone or flat tops, thick walls with round-arch openings through them, stairs drawn as slanted slabs with a few parallel stringer lines. The crag is two or three polygonal plateaus with **a few large planar facets** and vertical fracture lines, not noisy rock. Buildings mostly share **two plan axes**, so the vanishing-point rays fit most of the scene. The page also shows faint construction lines: a horizon, rays converging on the VPs, and cylinder axes.
+- **The finished drawing** (pen and ink with a grey wash): what an artist or image model makes from that underdrawing. A tall, sheer crag in portrait format. The town climbs **one flank** on built terraces held up by arcaded retaining walls, and the far side is bare cliff. A lower town spreads over flat ground at the foot, with a town gate. Long diagonal stair flights cross the walls, and switchbacks link the lower terraces. The castle has a curtain wall with many round towers (crenellated or conical tops) and a keep cluster. The houses are tall, narrow and jettied, many with their backs to the rock. Later features also appear: timber galleries on braces hanging off the cliff, and arched viaducts to a neighbouring crag.
+
+The pipeline is: generator → template (the underdrawing) → artist or image model (the finished drawing). Every decision below should serve the underdrawing first.
+
+## Target look
+
+Massing-level boxes, cylinders, wedge roofs, stairs and arched walls on a stepped crag. The castle stands on the summit. Houses stand on terraces held up by retaining walls, and stairs join the levels. Correct by construction: every terrace reachable, every stair within its grade, nothing floating.
+
+## Keep / replace
+
+**Keep as they are:** `rng`, `mesh` (`Scene`, `Piece`, `Line`, `orient`/`quad`), `prims`, `edges`, `camera`, `raster`, `svg`, the CLI structure, and the determinism rules in CLAUDE.md.
+
+**Generalise (M0):** `template`, `server` and `main` currently depend on the tower generator. `template::template` takes `&Tower` and calls `root_yaw()` for the guides, and the server and CLI call `grammar::build` directly (6 call sites). `grammar::Stats` is specific to the tower mode.
+
+**Retire, don't delete:** the stacking grammar stays buildable as `mode=tower` so nothing regresses, but gets no new work.
+
+**New:** a `crag` module tree producing the same `Scene`.
+
+```
+src/model.rs         Model { scene, guide_yaw, stats }, build(&Params) dispatching on mode
+src/crag/mod.rs      build(&Params) -> Crag { layout, scene, stats }
+src/crag/layout.rs   abstract data: tiers, path graph, terraces, plots, walls
+src/crag/terrain.rs  tiers, rock faces, tier-top surfaces
+src/crag/paths.rs    circulation graph: landings, flights, walks
+src/crag/sites.rs    terraces, retaining walls, plots
+src/crag/castle.rs   curtain wall, towers, gatehouse, keep
+src/crag/town.rs     houses on plots
+src/prims.rs         + stair, ramp, arched wall, arcade, crenellated parapet
+src/support.rs       stilt/brace support search pulled out of grammar's Builder
+```
+
+Keep the **layout** (abstract data) separate from the **geometry** (triangles). Invariant tests run on the layout. Geometry is derived from it, and prims tests check that the geometry is closed.
+
+## Design decisions
+
+These are fixed up front because later milestones depend on them.
+
+1. **Size everything from what it has to hold.** Don't draw random shrink factors. Work inside out: the summit radius comes from `castle_size`. Each ring's width on the town side comes from its contents: house depth (6–8 m), path (1.5 m), wall (~1 m), the face run of the tier above (rise / tan(face angle)), and the footprint of any stair standing on it. Lean and jitter only use the slack left over. This is what makes "every terrace buildable" hold by construction.
+2. **A town flank and a cliff flank.** Choose a town sector, an angular range about 150–220° wide centred on `town_dir`. Rings are wide inside it and narrow to almost nothing outside it, so the far side reads as one sheer cliff. This is what "lean" means here: the summit shifts away from the town flank.
+3. **One polar frame.** Every tier outline is r_i(θ) about a single crag centre, sampled at the same angles θ_k. Nesting is then a per-angle comparison, every face is quads between consecutive rings, and the mesh is closed by construction (the current `rock()` already works this way). Lean is a per-tier offset of r_i(θ), not a moved centre.
+4. **Coarse facets.** Use few samples (about 10–16 around), so faces are large planar facets as in the underdrawing. Draw fracture lines as `Line`s, not as mesh noise: with jittered geometry the 25° crease threshold would mark lines everywhere.
+5. **Stairs are built against the face, standing on the lower terrace.** No boolean cuts into the rock. A stair's footprint uses lower-terrace width (counted in decision 1), and it is supported because it stands on that terrace.
+6. **Retaining walls are the top of the face.** Under a terrace on the town flank, the rock face stops at some height and a vertical masonry wall carries on up to the terrace edge, then a parapet. Long walls get arcades. "Walls sit on rock" then holds by construction.
+7. **Two plan axes.** Buildings snap their yaw to the keep's axes (0°/90°) by default, with an `axis_jitter` knob to loosen this. The guide VPs come from the keep's yaw. This trades a little realism for a template the artist can rule lines from, which is what the reference shows.
+8. **Metre scale, sized to the page.** A crag about 100 m tall on a 600×700 page is about 6 px per metre. A 0.18 m riser is about 1 px, and `trace` drops runs under 0.4 px. So stairs are a slanted slab plus 2–4 stringer or tread lines, never every step. Merlons (~0.5 m) are about 3 px and are fine as boxes.
+
+## Milestones
+
+Do one milestone per session. Each ends with `cargo test`, `cargo clippy --all-targets -- -D warnings`, `stats` output, and `debug-png --what template` images for seeds 1, 2 and 77, so the look can be reviewed before moving on.
+
+### M0: Mode dispatch
+- `Params.mode` (`tower` | `crag`, default stays `tower` until M1 looks right), in `Params::set` and the page.
+- `model::build(&Params) -> Model { scene, guide_yaw, stats }`. `template()` takes `&Scene` plus `guide_yaw`. The server, `debug-png`, `template` and `stats` all go through `model::build`. `stats` prints per-mode fields (serde `Value` or an enum).
+- Update CLAUDE.md: the Rng is created in the mode's `build`; tower mode keeps its tolerances.
+- Make `EPS_ABS` (and the 0.3/0.4 px `trace` cut-offs, if needed) scale with the scene radius, so the tower output stays the same and metre-scale scenes work.
+- Tests: tower output is unchanged (the existing template test passes); `mode=crag` builds a placeholder scene.
+
+### M1: Terraced crag terrain
+- 4–7 **tiers**, 8–20 m rise each, with flat tops at `y_i`. Ring widths follow decisions 1–3: wide on the town flank, near zero on the cliff flank. The summit is the highest tier and fits the castle.
+- **Rock faces** join each ring at `y_{i+1}` to its base polygon at `y_i`, inset by the face run (70–85°). One optional mid-ring with lateral jitter breaks the face into facets. Tier tops stay exactly flat.
+- **Base:** tier 0 is a wide, nearly flat apron (the lower-town ground) with a short talus skirt at its rim.
+- Lines: fracture lines down the faces (Contour) and strata contours as in the current rock.
+- The layout records the tiers, ring polygons and buildable annuli (tier top minus the base of the face above it).
+- Tests: the mesh is closed and outward (`assert_closed`, positive volume); tier tops are flat; the summit is highest; nesting holds (each ring plus its face run and minimum terrace width sits inside the ring below, per angle); on the town flank, each ring is at least the width decision 1 requires.
+
+### M2: Circulation
+- **Path graph.** Nodes are landings, with a position and the tier they belong to. Edges are:
+  - `Flight`: a stair, at most 40°, at most ~16 risers (~3 m) between landings;
+  - `Ramp`: at most 12°, used only on the apron approach and for short rises;
+  - `Walk`: level, along a terrace, joining where a climb arrives to where the next climb leaves.
+- Route from the **town gate** on the apron's rim to the summit. A tier climb (10–20 m) is a stack of flights with landings, zig-zagging against the face, or one long diagonal flight across a retaining wall as in the reference. Successive climbs leave from different points on the town flank, so the walks run along the terraces and the path snakes up the town side.
+- Each edge has a corridor (a path polygon about 1.5 m wide) in the layout. M3 and M5 use these.
+- Geometry: `stair` prim (a slanted slab or wedge, stringer lines plus a few tread lines) and `ramp` prim. Both added to the prims tests.
+- Tests: graph connected; every tier reachable from the gate; every flight and ramp within its grade; landing heights equal their tier tops or intermediate landing heights; flight footprints lie inside their lower tier's annulus.
+
+### M3: Terraces, retaining walls, arches
+- **Terraces:** each annulus on the town flank minus the path corridors gives terrace strips.
+- **Retaining walls** (decision 6): on the town flank, the top part of each face (40–80% of the rise) becomes a masonry wall with a parapet. Long walls get arcade openings.
+- New prims: `arched_wall` (a thick wall slab with one round or pointed arch opening through it, closed mesh) and `arcade` (n openings). These also serve gates now and bridges later.
+- Tests: no wall crosses a path corridor except where the path passes through an arch; walls stand on rock; prims are closed.
+
+### M4: Castle on the summit
+- Simplify the summit ring (minimum edge length about 8 m), then inset it to get the **curtain wall** line, with a crenellated parapet (merlons as boxes).
+- **Towers** at convex corners and on long runs (spacing about 15–25 m): cylinders with conical or crenellated tops, and some taller than the wall.
+- **Gatehouse** where the path reaches the summit: an `arched_wall` flanked by two towers.
+- **Keep:** a cluster inside, off-centre: a tall box plus a taller tower or two, with spires. Its yaw is the scene's guide yaw.
+- Tests: gatehouse on the path; tower centres on the wall line; keep inside the wall polygon; nothing collides (`Obb`).
+
+### M5: Town
+- Split terrace strips into **plots** along the walks, so house fronts face the path and their backs face the rock or the drop. Yaw snaps to the guide axes (decision 7).
+- **Lower town** on the apron: plots along the approach to the town gate, plus a crenellated gate tower on the apron's rim.
+- Houses use the existing house and roof prims: tall and narrow (2–4 storeys of about 3 m), with varied width and roof type. Some are jettied or overhang the retaining wall on braces (via `support.rs`).
+- Density falls off downhill and toward the cliff flank. The castle side stays densest.
+- Tests: no house intersects a path corridor or another house (`Obb`); every house door is next to a corridor; every house is supported.
+
+### M6: Template and exports
+- **Construction layer:** VP rays (a few converging lines from each VP on the page, or toward one off the page), the horizon, and cylinder axes. Drawn faint, as in the underdrawing.
+- Optional line-weight falloff by depth (heavier near, lighter far) for dense scenes.
+- **Default framing:** portrait, slightly from above, with the horizon around the castle's base, as in the reference.
+- **Image-model exports** (CLI and server): visible-lines-only PNG on white; normalized depth PNG; flat material mask PNG (rock, stone, plank, roof, timber); a suggested prompt ("pen and ink with grey wash, medieval town on a crag…") with the light direction filled in from `az`.
+
+### Later (do not start yet)
+These are in the reference image but come after the core, in this order: timber cliff galleries on braces (the cliff flank), tower houses against the face, a stream with arched bridges on the apron, viaducts to a second crag, flags and spires on the keep. Further out: SDF terrain with overhangs, districts and epochs, agents.
+
+## Stats and invariants
+Extend `stats` for crag mode: tiers, path edges by kind, max grade used, terraces, plots filled, houses, rejects by reason, ms. Add one property test that runs `crag::build` over 200 seeds and checks every invariant listed in the milestones. That test is the definition of "functionally correct".
+
+## Conventions (in addition to CLAUDE.md)
+- Units: 1 = 1 metre. A storey is about 3; a stair step has a 0.18 riser and a 0.28 tread; a path is about 1.5 wide. Real-world scale makes the proportions read right and the grade checks meaningful. Tower mode used arbitrary units; crag mode does not.
+- Visibility tolerances scale with the scene radius (M0), not by hand.
+- New knobs go in `Params` with page sliders, as before: `mode`, `tiers`, `crag_height`, `town_dir`, `town_width` (sector angle), `lean`, `houses`, `castle_size`, `axis_jitter`.

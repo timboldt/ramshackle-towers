@@ -2,10 +2,14 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use glam::DVec3;
-use towers::{camera::Camera, grammar, params::Params};
+use towers::{
+    camera::Camera,
+    model::{self, Stats},
+    params::{Mode, Params},
+};
 
 #[derive(Parser)]
-#[command(about = "Ramshackle towers: procedural stacked towers and drawing templates")]
+#[command(about = "Ramshackle towers: procedural towers and crag towns, exported as drawing templates")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -18,13 +22,13 @@ enum Cmd {
         #[arg(long, default_value_t = 8080)]
         port: u16,
     },
-    /// Headless grammar check: modules placed and rejection counts per seed
+    /// Headless generator check: counts per seed (modules and rejections for towers, tiers for crags)
     Stats {
         #[arg(long, default_value_t = 1)]
         first: u64,
         #[arg(long, default_value_t = 10)]
         n: u64,
-        /// Parameter overrides, e.g. overhang=1.2 towers=0.4
+        /// Parameter overrides, e.g. mode=crag or overhang=1.2 towers=0.4
         overrides: Vec<String>,
     },
     /// Write the drawing template for a view as an SVG file
@@ -45,7 +49,7 @@ enum Cmd {
     },
 }
 
-/// A view of a tower, framed the way the page frames it on first load.
+/// A view of the scene, framed the way the page frames it on first load.
 #[derive(Args)]
 struct ViewArgs {
     #[arg(long)]
@@ -74,7 +78,7 @@ impl ViewArgs {
     }
 
     fn camera(&self, par: &Params) -> Camera {
-        let (c, r) = grammar::build(par).scene.sphere();
+        let (c, r) = model::build(par).scene.sphere();
         Camera::framing(c, r, DVec3::new(0.62, 0.34, 1.0), self.fov, self.w, self.h)
     }
 }
@@ -102,17 +106,32 @@ fn stats(first: u64, n: u64, overrides: &[String]) -> Result<(), String> {
     for kv in overrides {
         par.set(kv)?;
     }
-    println!("seed      mods  tries  collide  noSupport  tooLong  skipped    ms");
+    let mut header = false;
     let (mut placed, mut tries) = (0, 0);
     for seed in first..first + n {
         let t0 = Instant::now();
-        let t = grammar::build(&Params { seed, ..par.clone() });
+        let m = model::build(&Params { seed, ..par.clone() });
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let s = &t.stats;
-        placed += t.modules.len();
-        tries += s.tries;
-        println!("{seed:<9} {:>4} {:>6} {:>8} {:>10} {:>8} {:>8} {ms:>5.1}", t.modules.len(), s.tries, s.collide, s.no_support, s.too_long, s.skipped);
+        match &m.stats {
+            Stats::Tower { modules, grammar: s } => {
+                if !header {
+                    println!("seed      mods  tries  collide  noSupport  tooLong  skipped    ms");
+                }
+                placed += modules;
+                tries += s.tries;
+                println!("{seed:<9} {modules:>4} {:>6} {:>8} {:>10} {:>8} {:>8} {ms:>5.1}", s.tries, s.collide, s.no_support, s.too_long, s.skipped);
+            }
+            Stats::Crag(s) => {
+                if !header {
+                    println!("seed     tiers    ms");
+                }
+                println!("{seed:<9} {:>5} {ms:>5.1}", s.tiers);
+            }
+        }
+        header = true;
     }
-    println!("mean modules placed: {:.1} / {}   mean tries: {:.0}", placed as f64 / n as f64, par.count, tries as f64 / n as f64);
+    if par.mode == Mode::Tower {
+        println!("mean modules placed: {:.1} / {}   mean tries: {:.0}", placed as f64 / n as f64, par.count, tries as f64 / n as f64);
+    }
     Ok(())
 }
