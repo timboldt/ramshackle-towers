@@ -8,3 +8,5 @@ pub mod prims;
 pub mod raster;
 pub mod rng;
 pub mod server;
+pub mod svg;
+pub mod template;

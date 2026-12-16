@@ -1,12 +1,25 @@
-// Thin viewer: all geometry comes from the Rust server; this file only displays it.
+// Thin viewer. All geometry and the template come from the Rust server (src/server.rs);
+// this file only displays them, orbits the camera and saves the SVG.
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
 const $ = id => document.getElementById(id);
-const stage = $('stage'), canvas = $('gl'), status = $('status');
+const stage = $('stage'), canvas = $('gl'), svgBox = $('tpl'), status = $('status'), msg = $('msg');
 
+/* ---------- state ---------- */
+// Model parameters: each maps 1:1 onto a field of Params in src/params.rs.
+const P = {seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
+// View settings: not part of the model.
+const V = {fov: 30, az: -40, ink: '#6fc3ea', mode: 'overlay'};
+const LAYERS = [
+  ['visible', 'Visible edges'], ['hidden', 'Hidden edges (draw through)'], ['contour', 'Cross-contours'],
+  ['detail', 'Windows, doors, rails'], ['shadow', 'Light and shadow zones'], ['guide', 'Horizon and vanishing points'],
+];
+const layerOn = Object.fromEntries(LAYERS.map(([k]) => [k, true]));
+let group = null, sphere = null, framed = false, W = 2, H = 2;
+
+/* ---------- three.js scene ---------- */
 const MAT_COLOR = {stone: 0xd9d1c3, plank: 0xb48a5e, roof: 0xc76b43, rock: 0x9d968b, timber: 0x6e4d31};
-
 const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
@@ -15,63 +28,17 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8476, 1.4));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
-const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 5000);
+const camera = new THREE.PerspectiveCamera(V.fov, 1, 0.1, 5000);
 const controls = new OrbitControls(camera, canvas);
 controls.addEventListener('change', () => { fitDepthRange(); draw(); });
+controls.addEventListener('start', () => { if (V.mode !== 'shaded') { svgBox.style.visibility = 'hidden'; canvas.style.visibility = 'visible'; } });
+controls.addEventListener('end', () => scheduleTemplate(10));
 
-let group = null, sphere = null, framed = false, W = 2, H = 2;
-const V = {fov: 30, az: -40}; // view settings: not part of the model
-
-/* ---------- controls: each maps 1:1 onto a field of Params in src/params.rs ---------- */
-const P = {seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
-const SLIDERS = [
-  ['count', 'Modules', 3, 32, 1],
-  ['overhang', 'Overhang (plausible to Seuss)', 0, 1.4, 0.05],
-  ['towers', 'Towers', 0, 1, 0.05],
-  ['wobble', 'Wobble', 0, 1.5, 0.05],
-  ['stilt', 'Longest stilt allowed', 0.5, 7, 0.1],
-];
-$('controls').innerHTML =
-  `<fieldset><legend>Structure</legend>
-   <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button></div>` +
-  SLIDERS.map(([k, label, min, max, step]) =>
-    `<label class="r">${label}<output id="o-${k}">${P[k]}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${P[k]}"></label>`).join('') +
-  `</fieldset>
-   <fieldset><legend>View</legend>
-   <label class="r">Perspective (lens angle)<output id="o-fov">${V.fov}°</output><input type="range" id="fov" min="3" max="75" step="1" value="${V.fov}"></label>
-   <label class="r">Light direction<output id="o-az">${V.az}°</output><input type="range" id="az" min="-90" max="90" step="5" value="${V.az}"></label>
-   <label class="chk"><input type="checkbox" id="showEdges"><span>Show crease edges and lines</span></label>
-   </fieldset>
-   <details><summary>Debug</summary><div class="row">
-   <button data-debug="depth">Depth buffer</button><button data-debug="light">Sun/shadow buffer</button></div></details>`;
-let regenT = 0;
-const regen = () => { clearTimeout(regenT); regenT = setTimeout(load, 60); };
-for (const [k] of SLIDERS) {
-  $(k).addEventListener('input', e => { P[k] = +e.target.value; $('o-' + k).textContent = e.target.value; regen(); });
-}
-$('fov').addEventListener('input', e => { V.fov = +e.target.value; $('o-fov').textContent = V.fov + '°'; frame(); draw(); });
-$('az').addEventListener('input', e => { V.az = +e.target.value; $('o-az').textContent = V.az + '°'; draw(); });
-document.querySelectorAll('[data-debug]').forEach(b => b.addEventListener('click', async () => {
-  const res = await fetch('/api/debug/' + b.dataset.debug, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(viewRequest())});
-  if (!res.ok) { status.textContent = 'Debug request failed: ' + res.status; return; }
-  window.open(URL.createObjectURL(await res.blob()), '_blank');
-}));
-$('showEdges').addEventListener('change', e => {
-  const pv = group?.getObjectByName('preview');
-  if (pv) { pv.visible = e.target.checked; draw(); }
-});
-$('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
-$('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
-
-function draw() { placeSun(); renderer.render(scene, camera); }
-
-/** What the server needs to see what we see. Matches ViewRequest in src/server.rs. */
-function viewRequest() {
-  camera.updateMatrixWorld();
-  return {
-    params: P, az: V.az,
-    camera: {view: [...camera.matrixWorldInverse.elements], proj: [...camera.projectionMatrix.elements], w: W, h: H},
-  };
+let drawQueued = false;
+function draw() {
+  if (drawQueued) return;
+  drawQueued = true;
+  requestAnimationFrame(() => { drawQueued = false; placeSun(); renderer.render(scene, camera); });
 }
 
 /** Same rule as Camera::sun_dir in src/camera.rs: camera's horizontal direction turned by az, 50° up. */
@@ -104,14 +71,25 @@ function frame(dir = camera.position.clone().sub(controls.target).normalize()) {
   controls.target.copy(center); controls.update();
 }
 
-let reqId = 0;
+/* ---------- server calls ---------- */
+/** What the server needs to see what we see. Matches ViewRequest in src/server.rs. */
+function viewRequest() {
+  camera.updateMatrixWorld();
+  return {
+    params: P, az: V.az, ink: V.ink,
+    camera: {view: [...camera.matrixWorldInverse.elements], proj: [...camera.projectionMatrix.elements], w: W, h: H},
+  };
+}
+const postView = path => fetch(path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(viewRequest())});
+
+let modelReq = 0;
 async function load() {
-  const t0 = performance.now(), id = ++reqId;
+  const t0 = performance.now(), id = ++modelReq;
   const q = new URLSearchParams({...P, ...Object.fromEntries(new URLSearchParams(location.search))});
   const res = await fetch('/api/model?' + q);
   if (!res.ok) { status.textContent = 'Model request failed: ' + res.status; return; }
   const m = await res.json();
-  if (id !== reqId) return; // a newer request superseded this one
+  if (id !== modelReq) return; // a newer request superseded this one
   if (group) { scene.remove(group); group.traverse(o => o.geometry?.dispose()); }
   group = new THREE.Group();
   for (const mesh of m.meshes) {
@@ -122,7 +100,7 @@ async function load() {
     m3.castShadow = m3.receiveShadow = true;
     group.add(m3);
   }
-  // Preview of what the template will trace: crease edges plus annotation lines.
+  // Preview of what the template traces: crease edges plus annotation lines.
   const preview = new THREE.Group();
   const eg = new THREE.BufferGeometry();
   eg.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
@@ -137,17 +115,130 @@ async function load() {
   scene.add(group);
   sphere = m.sphere;
   if (!framed) { frame(new THREE.Vector3(0.62, 0.34, 1).normalize()); framed = true; }
-  status.textContent = `seed ${P.seed} · ${m.modules} modules · ${m.stats.tries} tries · built in ${m.ms.toFixed(0)} ms, shown in ${(performance.now() - t0).toFixed(0)} ms`;
+  status.textContent = `seed ${P.seed} · ${m.modules} modules · ${m.stats.tries} tries · ${m.ms.toFixed(0)} ms`;
   draw();
+  scheduleTemplate(30);
 }
 
+let templateT = 0, templateReq = 0;
+function scheduleTemplate(ms) { clearTimeout(templateT); templateT = setTimeout(makeTemplate, ms); }
+async function makeTemplate() {
+  if (!sphere) return;
+  const id = ++templateReq;
+  try {
+    const res = await postView('/api/template');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const text = await res.text();
+    if (id !== templateReq) return;
+    svgBox.innerHTML = text;
+    applyLayers();
+  } catch (e) {
+    status.textContent = 'Template failed: ' + e.message;
+  }
+  applyMode();
+}
+
+/* ---------- controls ---------- */
+const SLIDERS = [
+  ['count', 'Modules', 3, 32, 1],
+  ['overhang', 'Overhang (plausible to Seuss)', 0, 1.4, 0.05],
+  ['towers', 'Towers', 0, 1, 0.05],
+  ['wobble', 'Wobble', 0, 1.5, 0.05],
+  ['stilt', 'Longest stilt allowed', 0.5, 7, 0.1],
+];
+const slider = (k, label, min, max, step, val, shown) =>
+  `<label class="r">${label}<output id="o-${k}">${shown}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
+$('controls').innerHTML = `
+  <fieldset><legend>Structure</legend>
+    <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button></div>
+    ${SLIDERS.map(([k, label, min, max, step]) => slider(k, label, min, max, step, P[k], P[k])).join('')}
+  </fieldset>
+  <fieldset><legend>View</legend>
+    <div class="seg row" role="group" aria-label="View mode"><button data-mode="shaded">3D</button><button data-mode="overlay">Overlay</button><button data-mode="template">Template</button></div>
+    ${slider('fov', 'Perspective (lens angle)', 3, 75, 1, V.fov, V.fov + '°')}
+    ${slider('az', 'Light direction', -90, 90, 5, V.az, V.az + '°')}
+    <label class="chk"><input type="checkbox" id="showEdges"><span>Show crease edges and lines in 3D</span></label>
+    <p class="note">Drag to orbit, scroll to zoom. A narrow lens is close to flat elevation; a wide lens gives dramatic three-point perspective.</p>
+  </fieldset>
+  <fieldset><legend>Template layers</legend>
+    ${LAYERS.map(([k, t]) => `<label class="chk"><input type="checkbox" id="L-${k}" checked><span>${t}</span></label>`).join('')}
+    <div class="row" style="margin-top:6px"><select id="ink" aria-label="Line colour">
+      <option value="#6fc3ea">Non-photo blue</option><option value="#a3a3a3">Light grey</option><option value="#1f2a33">Ink black</option></select></div>
+    <div class="row"><button id="dl">Save SVG</button><button id="copy">Copy SVG</button></div>
+  </fieldset>
+  <details><summary>Debug</summary><div class="row">
+    <button data-debug="depth">Depth buffer</button><button data-debug="light">Sun/shadow buffer</button><button data-debug="template">Template PNG</button></div></details>`;
+
+let regenT = 0;
+for (const [k] of SLIDERS) {
+  $(k).addEventListener('input', e => {
+    P[k] = +e.target.value; $('o-' + k).textContent = e.target.value;
+    clearTimeout(regenT); regenT = setTimeout(load, 60);
+  });
+}
+$('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
+$('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
+$('fov').addEventListener('input', e => { V.fov = +e.target.value; $('o-fov').textContent = V.fov + '°'; frame(); draw(); scheduleTemplate(120); });
+$('az').addEventListener('input', e => { V.az = +e.target.value; $('o-az').textContent = V.az + '°'; draw(); scheduleTemplate(120); });
+$('showEdges').addEventListener('change', e => {
+  const pv = group?.getObjectByName('preview');
+  if (pv) { pv.visible = e.target.checked; draw(); }
+});
+document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => { V.mode = b.dataset.mode; applyMode(); }));
+for (const [k] of LAYERS) $('L-' + k).addEventListener('change', e => { layerOn[k] = e.target.checked; applyLayers(); });
+$('ink').addEventListener('change', e => { V.ink = e.target.value; scheduleTemplate(10); });
+document.querySelectorAll('[data-debug]').forEach(b => b.addEventListener('click', async () => {
+  const res = await postView('/api/debug/' + b.dataset.debug);
+  if (!res.ok) { status.textContent = 'Debug request failed: ' + res.status; return; }
+  window.open(URL.createObjectURL(await res.blob()), '_blank');
+}));
+
+function applyLayers() {
+  svgBox.querySelectorAll('g[data-layer]').forEach(g => { g.style.display = layerOn[g.dataset.layer] ? '' : 'none'; });
+}
+function applyMode() {
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === V.mode));
+  canvas.style.visibility = V.mode === 'template' ? 'hidden' : 'visible';
+  canvas.style.opacity = V.mode === 'overlay' ? '.45' : '1';
+  svgBox.style.visibility = V.mode === 'shaded' ? 'hidden' : 'visible';
+}
+
+/* ---------- export ---------- */
+/** The current template with switched-off layers removed, on a white background. */
+function exportSVG() {
+  const src = svgBox.querySelector('svg');
+  if (!src) return null;
+  const c = src.cloneNode(true);
+  c.querySelectorAll('g[data-layer]').forEach(g => { if (!layerOn[g.dataset.layer]) g.remove(); else g.removeAttribute('style'); });
+  c.insertAdjacentHTML('afterbegin', `<rect width="${W}" height="${H}" fill="#fff"/>`);
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(c);
+}
+$('copy').addEventListener('click', async () => {
+  const s = exportSVG();
+  if (!s) { msg.textContent = 'No template yet.'; return; }
+  try { await navigator.clipboard.writeText(s); msg.textContent = 'SVG copied. Paste it into a file ending in .svg, or straight into Inkscape.'; }
+  catch { msg.textContent = 'Copy was blocked by the browser.'; }
+});
+$('dl').addEventListener('click', () => {
+  const s = exportSVG();
+  if (!s) { msg.textContent = 'No template yet.'; return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([s], {type: 'image/svg+xml'}));
+  a.download = `tower-${P.seed}.svg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+/* ---------- layout ---------- */
 new ResizeObserver(() => {
   const r = stage.getBoundingClientRect();
   W = Math.max(2, r.width | 0); H = Math.max(2, r.height | 0);
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(W, H, false);
   camera.aspect = W / H; camera.updateProjectionMatrix();
+  if (sphere) { frame(); scheduleTemplate(150); }
   draw();
 }).observe(stage);
 
+applyMode();
 load();

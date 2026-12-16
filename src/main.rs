@@ -27,9 +27,17 @@ enum Cmd {
         /// Parameter overrides, e.g. overhang=1.2 towers=0.4
         overrides: Vec<String>,
     },
+    /// Write the drawing template for a view as an SVG file
+    Svg {
+        /// Line colour
+        #[arg(long, default_value = towers::svg::NON_PHOTO_BLUE)]
+        ink: String,
+        #[command(flatten)]
+        view: ViewArgs,
+    },
     /// Write the rasterizer's depth or sunlight buffer as a PNG (debugging aid)
     DebugPng {
-        /// depth or light
+        /// depth, light or template
         #[arg(long, default_value = "light")]
         what: String,
         #[command(flatten)]
@@ -76,6 +84,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().cmd {
         Cmd::Serve { port } => towers::server::serve(port).await?,
         Cmd::Stats { first, n, overrides } => stats(first, n, &overrides)?,
+        Cmd::Svg { ink, view } => {
+            let par = view.params()?;
+            std::fs::write(&view.out, towers::server::template_document(&par, &view.camera(&par), view.az, &ink, true))?;
+        }
         Cmd::DebugPng { what, view } => {
             let par = view.params()?;
             let png = towers::server::debug_image(&what, &par, &view.camera(&par), view.az).ok_or(format!("unknown image {what:?}"))?;
