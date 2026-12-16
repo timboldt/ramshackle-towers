@@ -46,6 +46,10 @@ async function load() {
     g.computeVertexNormals();
     group.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({color: MAT_COLOR[mesh.mat]})));
   }
+  const lineMat = new THREE.LineBasicMaterial({color: 0x2a6f99});
+  for (const l of m.lines) {
+    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(l.pts.map(p => new THREE.Vector3(...p))), lineMat));
+  }
   scene.add(group);
   sphere = m.sphere;
   frame(new THREE.Vector3(0.62, 0.34, 1).normalize());

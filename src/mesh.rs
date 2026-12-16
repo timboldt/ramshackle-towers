@@ -1,6 +1,9 @@
 //! Core geometry types: world-space triangle soup grouped into pieces, plus 3D annotation lines.
+//!
+//! Triangles are stored by value, so transforming one never affects another.
+//! Every triangle must face outward (see [`orient`]): silhouette and shadow tests rely on it.
 
-use glam::DVec3;
+use glam::{DMat4, DVec3};
 use serde::Serialize;
 
 /// One triangle, counter-clockwise when seen from outside (normal points outward).
@@ -20,17 +23,88 @@ impl Mat {
     pub const ALL: [Mat; 5] = [Mat::Stone, Mat::Plank, Mat::Roof, Mat::Rock, Mat::Timber];
 }
 
-/// A solid made of triangles, with a material for display and a kind for the grammar.
+/// What a piece is, for the grammar (e.g. roofs can be removed, stilts are not landing surfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Rock,
+    Body,
+    Roof,
+    Stilt,
+    Chimney,
+    Balcony,
+}
+
+/// A solid made of triangles.
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub tris: Vec<Tri>,
     pub mat: Mat,
+    pub kind: Kind,
+}
+
+impl Piece {
+    pub fn new(tris: Vec<Tri>, mat: Mat, kind: Kind) -> Self {
+        Piece { tris, mat, kind }
+    }
+}
+
+/// Annotation line categories, each a template layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cat {
+    /// Cross-contours: floor lines, rings, rock strata.
+    Contour,
+    /// Windows, doors, rails.
+    Detail,
+}
+
+/// A 3D polyline drawn on (just off) a surface.
+#[derive(Clone, Debug, Serialize)]
+pub struct Line {
+    pub cat: Cat,
+    pub pts: Vec<DVec3>,
+}
+
+/// Unnormalized normal (a→b × a→c); its length is twice the triangle's area.
+pub fn tri_normal(t: &Tri) -> DVec3 {
+    (t[1] - t[0]).cross(t[2] - t[0])
+}
+
+pub fn centroid(t: &Tri) -> DVec3 {
+    (t[0] + t[1] + t[2]) / 3.0
+}
+
+/// Flip `t` if needed so its normal points away from `inside`.
+pub fn orient(t: Tri, inside: DVec3) -> Tri {
+    if tri_normal(&t).dot(centroid(&t) - inside) < 0.0 { [t[0], t[2], t[1]] } else { t }
+}
+
+/// Push quad a-b-c-d (in order around its rim) as two triangles facing away from `inside`.
+pub fn quad(out: &mut Vec<Tri>, a: DVec3, b: DVec3, c: DVec3, d: DVec3, inside: DVec3) {
+    out.push(orient([a, b, c], inside));
+    out.push(orient([a, c, d], inside));
+}
+
+pub fn transform_tris(tris: &mut [Tri], m: &DMat4) {
+    for t in tris {
+        for p in t {
+            *p = m.transform_point3(*p);
+        }
+    }
+}
+
+pub fn transform_pts(pts: &mut [DVec3], m: &DMat4) {
+    for p in pts {
+        *p = m.transform_point3(*p);
+    }
 }
 
 /// The renderable result: what the page draws.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub pieces: Vec<Piece>,
+    pub lines: Vec<Line>,
 }
 
 impl Scene {
@@ -64,6 +138,7 @@ pub struct MeshJson {
 #[derive(Serialize)]
 pub struct SceneJson {
     pub meshes: Vec<MeshJson>,
+    pub lines: Vec<Line>,
     pub sphere: ([f64; 3], f64),
 }
 
@@ -83,6 +158,6 @@ impl From<&Scene> for SceneJson {
             })
             .collect();
         let (c, r) = s.sphere();
-        SceneJson { meshes, sphere: (c.to_array(), r) }
+        SceneJson { meshes, lines: s.lines.clone(), sphere: (c.to_array(), r) }
     }
 }
