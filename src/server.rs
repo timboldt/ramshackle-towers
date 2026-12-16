@@ -1,11 +1,15 @@
 //! Local web server: the static page in `web/` plus a small JSON/SVG API.
 
+use std::time::Instant;
+
 use axum::{Json, Router, extract::Query, routing::get};
 use glam::{DMat4, DVec3};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tower_http::services::ServeDir;
 
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Scene, SceneJson, transform_pts, transform_tris};
+use crate::grammar::{self, Stats};
+use crate::params::Params;
 use crate::prims;
 
 pub fn router() -> Router {
@@ -22,15 +26,31 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
 }
 
 #[derive(Deserialize, Default)]
-struct ModelQuery {
+struct DemoQuery {
+    /// `kit` shows the primitive gallery instead of a tower.
     demo: Option<String>,
 }
 
-async fn model(Query(q): Query<ModelQuery>) -> Json<SceneJson> {
-    let scene = match q.demo.as_deref() {
-        _ => kit_scene(),
+#[derive(Serialize)]
+struct ModelJson {
+    #[serde(flatten)]
+    scene: SceneJson,
+    modules: usize,
+    stats: Stats,
+    ms: f64,
+}
+
+/// `GET /api/model?seed=..&count=..`: the tower's meshes and lines. Unknown query keys are ignored.
+async fn model(Query(par): Query<Params>, Query(demo): Query<DemoQuery>) -> Json<ModelJson> {
+    let t0 = Instant::now();
+    let (scene, modules, stats) = if demo.demo.as_deref() == Some("kit") {
+        (kit_scene(), 0, Stats::default())
+    } else {
+        let t = grammar::build(&par);
+        (t.scene, t.modules.len(), t.stats)
     };
-    Json((&scene).into())
+    let ms = t0.elapsed().as_secs_f64() * 1e3;
+    Json(ModelJson { scene: (&scene).into(), modules, stats, ms })
 }
 
 /// Gallery of every primitive in a row, for eyeballing the kit.

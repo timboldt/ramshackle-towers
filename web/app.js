@@ -19,7 +19,30 @@ const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 5000);
 const controls = new OrbitControls(camera, canvas);
 controls.addEventListener('change', draw);
 
-let group = null, sphere = null;
+let group = null, sphere = null, framed = false;
+
+/* ---------- controls: each maps 1:1 onto a field of Params in src/params.rs ---------- */
+const P = {seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2};
+const SLIDERS = [
+  ['count', 'Modules', 3, 32, 1],
+  ['overhang', 'Overhang (plausible to Seuss)', 0, 1.4, 0.05],
+  ['towers', 'Towers', 0, 1, 0.05],
+  ['wobble', 'Wobble', 0, 1.5, 0.05],
+  ['stilt', 'Longest stilt allowed', 0.5, 7, 0.1],
+];
+$('controls').innerHTML =
+  `<fieldset><legend>Structure</legend>
+   <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button></div>` +
+  SLIDERS.map(([k, label, min, max, step]) =>
+    `<label class="r">${label}<output id="o-${k}">${P[k]}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${P[k]}"></label>`).join('') +
+  `</fieldset>`;
+let regenT = 0;
+const regen = () => { clearTimeout(regenT); regenT = setTimeout(load, 60); };
+for (const [k] of SLIDERS) {
+  $(k).addEventListener('input', e => { P[k] = +e.target.value; $('o-' + k).textContent = e.target.value; regen(); });
+}
+$('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
+$('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
 
 function draw() { renderer.render(scene, camera); }
 
@@ -33,11 +56,14 @@ function frame(dir) {
   controls.target.copy(center); controls.update();
 }
 
+let reqId = 0;
 async function load() {
-  const t0 = performance.now();
-  const res = await fetch('/api/model');
+  const t0 = performance.now(), id = ++reqId;
+  const q = new URLSearchParams({...P, ...Object.fromEntries(new URLSearchParams(location.search))});
+  const res = await fetch('/api/model?' + q);
   if (!res.ok) { status.textContent = 'Model request failed: ' + res.status; return; }
   const m = await res.json();
+  if (id !== reqId) return; // a newer request superseded this one
   if (group) { scene.remove(group); group.traverse(o => o.geometry?.dispose()); }
   group = new THREE.Group();
   for (const mesh of m.meshes) {
@@ -52,8 +78,8 @@ async function load() {
   }
   scene.add(group);
   sphere = m.sphere;
-  frame(new THREE.Vector3(0.62, 0.34, 1).normalize());
-  status.textContent = `${(performance.now() - t0).toFixed(0)} ms`;
+  if (!framed) { frame(new THREE.Vector3(0.62, 0.34, 1).normalize()); framed = true; }
+  status.textContent = `seed ${P.seed} · ${m.modules} modules · ${m.stats.tries} tries · built in ${m.ms.toFixed(0)} ms, shown in ${(performance.now() - t0).toFixed(0)} ms`;
   draw();
 }
 
