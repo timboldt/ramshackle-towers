@@ -25,7 +25,7 @@ impl Stats {
     pub fn summary(&self) -> String {
         match self {
             Stats::Tower { modules, grammar } => format!("{modules} modules · {} tries", grammar.tries),
-            Stats::Crag(s) => format!("{} tiers", s.tiers),
+            Stats::Crag(s) => format!("{} tiers · {:.0} m high · {:.0} m radius", s.tiers, s.height, s.radius),
         }
     }
 }

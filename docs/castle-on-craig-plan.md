@@ -46,8 +46,8 @@ These are fixed up front because later milestones depend on them.
 
 1. **Size everything from what it has to hold.** Don't draw random shrink factors. Work inside out: the summit radius comes from `castle_size`. Each ring's width on the town side comes from its contents: house depth (6–8 m), path (1.5 m), wall (~1 m), the face run of the tier above (rise / tan(face angle)), and the footprint of any stair standing on it. Lean and jitter only use the slack left over. This is what makes "every terrace buildable" hold by construction.
 2. **A town flank and a cliff flank.** Choose a town sector, an angular range about 150–220° wide centred on `town_dir`. Rings are wide inside it and narrow to almost nothing outside it, so the far side reads as one sheer cliff. This is what "lean" means here: the summit shifts away from the town flank.
-3. **One polar frame.** Every tier outline is r_i(θ) about a single crag centre, sampled at the same angles θ_k. Nesting is then a per-angle comparison, every face is quads between consecutive rings, and the mesh is closed by construction (the current `rock()` already works this way). Lean is a per-tier offset of r_i(θ), not a moved centre.
-4. **Coarse facets.** Use few samples (about 10–16 around), so faces are large planar facets as in the underdrawing. Draw fracture lines as `Line`s, not as mesh noise: with jittered geometry the 25° crease threshold would mark lines everywhere.
+3. **One polar frame.** Every tier outline is r_i(θ) about a single crag centre, sampled at the same angles θ_k. Nesting is then a per-angle comparison, every face is quads between consecutive rings, and the mesh is closed by construction (the current `rock()` already works this way). Lean comes from the flanks, not from a moved centre: `lean` shrinks the cliff-flank rings (as (1 − lean)²), and rings narrower than `MIN_LEDGE` (0.6 m) collapse to zero, so the faces merge into one sheer cliff and the summit sits over it. Each ring also gets a low-frequency bulge (two harmonics, up to +50%), so the tiers aren't concentric.
+4. **Coarse facets.** Use 14 columns, so faces are large planar facets as in the underdrawing. Draw fracture lines as `Line`s, not as mesh noise: with jittered geometry the 25° crease threshold would mark lines everywhere. No horizontal strata contours: on near-vertical faces they stack into cake layers (tried in M1).
 5. **Stairs are built against the face, standing on the lower terrace.** No boolean cuts into the rock. A stair's footprint uses lower-terrace width (counted in decision 1), and it is supported because it stands on that terrace.
 6. **Retaining walls are the top of the face.** Under a terrace on the town flank, the rock face stops at some height and a vertical masonry wall carries on up to the terrace edge, then a parapet. Long walls get arcades. "Walls sit on rock" then holds by construction.
 7. **Two plan axes.** Buildings snap their yaw to the keep's axes (0°/90°) by default, with an `axis_jitter` knob to loosen this. The guide VPs come from the keep's yaw. This trades a little realism for a template the artist can rule lines from, which is what the reference shows.
@@ -57,20 +57,21 @@ These are fixed up front because later milestones depend on them.
 
 Do one milestone per session. Each ends with `cargo test`, `cargo clippy --all-targets -- -D warnings`, `stats` output, and `debug-png --what template` images for seeds 1, 2 and 77, so the look can be reviewed before moving on.
 
-### M0: Mode dispatch
+### M0: Mode dispatch (done)
 - `Params.mode` (`tower` | `crag`, default stays `tower` until M1 looks right), in `Params::set` and the page.
 - `model::build(&Params) -> Model { scene, guide_yaw, stats }`. `template()` takes `&Scene` plus `guide_yaw`. The server, `debug-png`, `template` and `stats` all go through `model::build`. `stats` prints per-mode fields (serde `Value` or an enum).
 - Update CLAUDE.md: the Rng is created in the mode's `build`; tower mode keeps its tolerances.
 - Make `EPS_ABS` (and the 0.3/0.4 px `trace` cut-offs, if needed) scale with the scene radius, so the tower output stays the same and metre-scale scenes work.
 - Tests: tower output is unchanged (the existing template test passes); `mode=crag` builds a placeholder scene.
 
-### M1: Terraced crag terrain
-- 4–7 **tiers**, 8–20 m rise each, with flat tops at `y_i`. Ring widths follow decisions 1–3: wide on the town flank, near zero on the cliff flank. The summit is the highest tier and fits the castle.
+### M1: Terraced crag terrain (done)
+- 4–7 **tiers**, rises of `crag_height / (tiers − 1)` each, ±20%, with flat tops at `y_i`. Ring widths follow decisions 1–3: wide on the town flank, near zero on the cliff flank. The summit is the highest tier and fits the castle.
 - **Rock faces** join each ring at `y_{i+1}` to its base polygon at `y_i`, inset by the face run (70–85°). One optional mid-ring with lateral jitter breaks the face into facets. Tier tops stay exactly flat.
 - **Base:** tier 0 is a wide, nearly flat apron (the lower-town ground) with a short talus skirt at its rim.
-- Lines: fracture lines down the faces (Contour) and strata contours as in the current rock.
+- Lines: 5–9 fracture lines down each face (Contour layer).
 - The layout records the tiers, ring polygons and buildable annuli (tier top minus the base of the face above it).
 - Tests: the mesh is closed and outward (`assert_closed`, positive volume); tier tops are flat; the summit is highest; nesting holds (each ring plus its face run and minimum terrace width sits inside the ring below, per angle); on the town flank, each ring is at least the width decision 1 requires.
+- Widths are checked radially. Perpendicular width can be less where an outline edge runs oblique to the radius, so M3 must check strips by true distance when it cuts them.
 
 ### M2: Circulation
 - **Path graph.** Nodes are landings, with a position and the tier they belong to. Edges are:
@@ -109,7 +110,7 @@ Do one milestone per session. Each ends with `cargo test`, `cargo clippy --all-t
 - **Image-model exports** (CLI and server): visible-lines-only PNG on white; normalized depth PNG; flat material mask PNG (rock, stone, plank, roof, timber); a suggested prompt ("pen and ink with grey wash, medieval town on a crag…") with the light direction filled in from `az`.
 
 ### Later (do not start yet)
-These are in the reference image but come after the core, in this order: timber cliff galleries on braces (the cliff flank), tower houses against the face, a stream with arched bridges on the apron, viaducts to a second crag, flags and spires on the keep. Further out: SDF terrain with overhangs, districts and epochs, agents.
+These are in the reference image but come after the core, in this order: timber cliff galleries on braces (the cliff flank), tower houses against the face, a stream with arched bridges on the apron, viaducts to a second crag, flags and spires on the keep. Also a less regular crag (M1 is fine for now, but still reads as stacked rings: try uneven tier counts per flank, spurs, split summits). Further out: SDF terrain with overhangs, districts and epochs, agents.
 
 ## Stats and invariants
 Extend `stats` for crag mode: tiers, path edges by kind, max grade used, terraces, plots filled, houses, rejects by reason, ms. Add one property test that runs `crag::build` over 200 seeds and checks every invariant listed in the milestones. That test is the definition of "functionally correct".
@@ -117,4 +118,4 @@ Extend `stats` for crag mode: tiers, path edges by kind, max grade used, terrace
 ## Conventions (in addition to CLAUDE.md)
 - Units: 1 = 1 metre. A storey is about 3; a stair step has a 0.18 riser and a 0.28 tread; a path is about 1.5 wide. Real-world scale makes the proportions read right and the grade checks meaningful. Tower mode used arbitrary units; crag mode does not.
 - Visibility tolerances scale with the scene radius (M0), not by hand.
-- New knobs go in `Params` with page sliders, as before: `mode`, `tiers`, `crag_height`, `town_dir`, `town_width` (sector angle), `lean`, `houses`, `castle_size`, `axis_jitter`.
+- New knobs go in `Params` with page sliders, as before: `mode`, `tiers`, `crag_height`, `town_dir`, `town_width` (sector angle), `lean`, `castle_size` (all in from M1), then `houses`, `axis_jitter`.
