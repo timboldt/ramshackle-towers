@@ -139,6 +139,8 @@ pub struct MeshJson {
 pub struct SceneJson {
     pub meshes: Vec<MeshJson>,
     pub lines: Vec<Line>,
+    /// Crease edges as flat segment pairs (x0 y0 z0 x1 y1 z1 ...), for the "show edges" preview.
+    pub edges: Vec<f32>,
     pub sphere: ([f64; 3], f64),
 }
 
@@ -158,6 +160,13 @@ impl From<&Scene> for SceneJson {
             })
             .collect();
         let (c, r) = s.sphere();
-        SceneJson { meshes, lines: s.lines.clone(), sphere: (c.to_array(), r) }
+        let edges = s
+            .pieces
+            .iter()
+            .flat_map(|p| crate::edges::edges(&p.tris).crease)
+            .flatten()
+            .flat_map(|v| [v.x as f32, v.y as f32, v.z as f32])
+            .collect();
+        SceneJson { meshes, lines: s.lines.clone(), edges, sphere: (c.to_array(), r) }
     }
 }

@@ -35,12 +35,19 @@ $('controls').innerHTML =
    <div class="row"><input type="number" id="seed" aria-label="Seed" value="${P.seed}"><button id="reroll">Reroll</button></div>` +
   SLIDERS.map(([k, label, min, max, step]) =>
     `<label class="r">${label}<output id="o-${k}">${P[k]}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${P[k]}"></label>`).join('') +
-  `</fieldset>`;
+  `</fieldset>
+   <fieldset><legend>View</legend>
+   <label class="chk"><input type="checkbox" id="showEdges"><span>Show crease edges and lines</span></label>
+   </fieldset>`;
 let regenT = 0;
 const regen = () => { clearTimeout(regenT); regenT = setTimeout(load, 60); };
 for (const [k] of SLIDERS) {
   $(k).addEventListener('input', e => { P[k] = +e.target.value; $('o-' + k).textContent = e.target.value; regen(); });
 }
+$('showEdges').addEventListener('change', e => {
+  const pv = group?.getObjectByName('preview');
+  if (pv) { pv.visible = e.target.checked; draw(); }
+});
 $('seed').addEventListener('change', e => { P.seed = Math.max(0, e.target.value | 0); load(); });
 $('reroll').addEventListener('click', () => { P.seed = (Math.random() * 1e6) | 0; $('seed').value = P.seed; load(); });
 
@@ -72,10 +79,18 @@ async function load() {
     g.computeVertexNormals();
     group.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({color: MAT_COLOR[mesh.mat]})));
   }
-  const lineMat = new THREE.LineBasicMaterial({color: 0x2a6f99});
+  // Preview of what the template will trace: crease edges plus annotation lines.
+  const preview = new THREE.Group();
+  const eg = new THREE.BufferGeometry();
+  eg.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
+  preview.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x1f2a33})));
+  const lineMat = {contour: new THREE.LineBasicMaterial({color: 0x2a6f99}), detail: new THREE.LineBasicMaterial({color: 0xb03a2e})};
   for (const l of m.lines) {
-    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(l.pts.map(p => new THREE.Vector3(...p))), lineMat));
+    preview.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(l.pts.map(p => new THREE.Vector3(...p))), lineMat[l.cat]));
   }
+  preview.name = 'preview';
+  preview.visible = $('showEdges').checked;
+  group.add(preview);
   scene.add(group);
   sphere = m.sphere;
   if (!framed) { frame(new THREE.Vector3(0.62, 0.34, 1).normalize()); framed = true; }
