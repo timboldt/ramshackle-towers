@@ -35,6 +35,8 @@ pub enum Kind {
     Balcony,
     /// Crag stairs, ramps, landings and piers.
     Stair,
+    /// Crag retaining walls and parapets.
+    Wall,
 }
 
 /// A solid made of triangles.

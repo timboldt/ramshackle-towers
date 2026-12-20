@@ -211,6 +211,192 @@ pub fn ramp(run: f64, rise: f64, w: f64, drop: f64) -> Vec<Tri> {
     wedge(run, rise, w, drop)
 }
 
+/// One solid span of a wall band in elevation: bottom and top heights at the band's two ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub lo: [f64; 2],
+    pub hi: [f64; 2],
+}
+
+/// Push triangle `t` wound so its normal points along `n`.
+fn facing(out: &mut Vec<Tri>, t: Tri, n: DVec3) {
+    out.push(if crate::mesh::tri_normal(&t).dot(n) < 0.0 { [t[0], t[2], t[1]] } else { t });
+}
+
+/// A wall drawn in elevation and pushed through its thickness: x along the wall, y up, z from 0
+/// (the front face) to `t` (the back face). Band `i` runs from `xs[i]` to `xs[i + 1]` and holds
+/// `spans[i]`: disjoint, bottom to top, each with positive height at both ends, and never just
+/// touching a span of a neighbouring band at a single height. Openings (arches, gaps) are where
+/// a band has no span. Closed and outward even with openings through it.
+pub fn elevation(xs: &[f64], spans: &[Vec<Span>], t: f64) -> Vec<Tri> {
+    let mut out = Vec::new();
+    let nb = spans.len();
+    assert_eq!(xs.len(), nb + 1);
+    // Heights at boundary i where some span starts or stops, from either side: every face that
+    // meets the boundary is split there, so edges twin without T-junctions.
+    let side = |i: usize| -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+        let left = if i > 0 { spans[i - 1].iter().map(|s| [s.lo[1], s.hi[1]]).collect() } else { vec![] };
+        let right = if i < nb { spans[i].iter().map(|s| [s.lo[0], s.hi[0]]).collect() } else { vec![] };
+        (left, right)
+    };
+    let splits: Vec<Vec<f64>> = (0..=nb)
+        .map(|i| {
+            let (l, r) = side(i);
+            let mut ys: Vec<f64> = l.iter().chain(&r).flat_map(|s| [s[0], s[1]]).collect();
+            ys.sort_by(f64::total_cmp);
+            ys.dedup();
+            ys
+        })
+        .collect();
+    let p = |x: f64, y: f64, z: f64| v(x, y, z);
+    for (i, band) in spans.iter().enumerate() {
+        let (x0, x1) = (xs[i], xs[i + 1]);
+        for s in band {
+            let chain = |b: usize, lo: f64, hi: f64| -> Vec<f64> {
+                let mut c = vec![lo];
+                c.extend(splits[b].iter().copied().filter(|&y| y > lo && y < hi));
+                c.push(hi);
+                c
+            };
+            let (l, r) = (chain(i, s.lo[0], s.hi[0]), chain(i + 1, s.lo[1], s.hi[1]));
+            // Front and back: zip the two vertical chains together.
+            let (mut a, mut b) = (0, 0);
+            let fl = |k: usize| (l[k] - l[0]) / (l[l.len() - 1] - l[0]);
+            let fr = |k: usize| (r[k] - r[0]) / (r[r.len() - 1] - r[0]);
+            while a + 1 < l.len() || b + 1 < r.len() {
+                let tri2 = if b + 1 == r.len() || (a + 1 < l.len() && fl(a + 1) <= fr(b + 1)) {
+                    a += 1;
+                    [(x0, l[a - 1]), (x1, r[b]), (x0, l[a])]
+                } else {
+                    b += 1;
+                    [(x0, l[a]), (x1, r[b - 1]), (x1, r[b])]
+                };
+                for (z, n) in [(0.0, -DVec3::Z), (t, DVec3::Z)] {
+                    facing(&mut out, tri2.map(|(x, y)| p(x, y, z)), n);
+                }
+            }
+            // Top and bottom (or soffit) of the span.
+            let up = DVec3::new(-(s.hi[1] - s.hi[0]), x1 - x0, 0.0);
+            let down = DVec3::new(s.lo[1] - s.lo[0], -(x1 - x0), 0.0);
+            for ((ya, yb), n) in [((s.hi[0], s.hi[1]), up), ((s.lo[0], s.lo[1]), down)] {
+                facing(&mut out, [p(x0, ya, 0.0), p(x1, yb, 0.0), p(x1, yb, t)], n);
+                facing(&mut out, [p(x0, ya, 0.0), p(x1, yb, t), p(x0, ya, t)], n);
+            }
+        }
+    }
+    // Faces across the thickness at each boundary, where one side is solid and the other is not.
+    for (i, ys) in splits.iter().enumerate() {
+        let (l, r) = side(i);
+        let inside = |set: &[[f64; 2]], y: f64| set.iter().any(|s| y > s[0] && y < s[1]);
+        for w in ys.windows(2) {
+            let mid = (w[0] + w[1]) / 2.0;
+            let (sl, sr) = (inside(&l, mid), inside(&r, mid));
+            if sl == sr {
+                continue;
+            }
+            let n = if sl { DVec3::X } else { -DVec3::X };
+            let x = xs[i];
+            facing(&mut out, [p(x, w[0], 0.0), p(x, w[1], 0.0), p(x, w[1], t)], n);
+            facing(&mut out, [p(x, w[0], 0.0), p(x, w[1], t), p(x, w[0], t)], n);
+        }
+    }
+    out
+}
+
+/// An arched opening through a wall, in the wall's elevation: from `x0`, `w` wide, open from
+/// `sill` up to the springing line `spring`, then a round or pointed (equilateral) arch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opening {
+    pub x0: f64,
+    pub w: f64,
+    pub sill: f64,
+    pub spring: f64,
+    pub pointed: bool,
+}
+
+impl Opening {
+    /// Height of the arch's crown.
+    pub fn apex(&self) -> f64 {
+        self.spring + if self.pointed { self.w * 0.75f64.sqrt() } else { self.w / 2.0 }
+    }
+
+    pub fn x1(&self) -> f64 {
+        self.x0 + self.w
+    }
+
+    /// The arch's intrados from jamb to jamb, x increasing.
+    pub fn arch(&self) -> Vec<(f64, f64)> {
+        let (w, s, x0, x1) = (self.w, self.spring, self.x0, self.x1());
+        let deg = |d: f64| d.to_radians();
+        if self.pointed {
+            // Left arc about the right springing point, right arc about the left one.
+            let mut pts: Vec<(f64, f64)> = (0..=4).map(|i| deg(180.0 - 15.0 * i as f64)).map(|a| (x1 + w * a.cos(), s + w * a.sin())).collect();
+            pts.extend((1..=4).map(|i| deg(60.0 - 15.0 * i as f64)).map(|a| (x0 + w * a.cos(), s + w * a.sin())));
+            pts[4].0 = x0 + w / 2.0;
+            pts
+        } else {
+            let r = w / 2.0;
+            (0..=8).map(|i| deg(180.0 - 22.5 * i as f64)).map(|a| (x0 + r + r * a.cos(), s + r * a.sin())).collect()
+        }
+    }
+
+    /// Height of the intrados at `x` (between the jambs).
+    fn at(&self, x: f64) -> f64 {
+        let a = self.arch();
+        for w in a.windows(2) {
+            if x <= w[1].0 {
+                let f = ((x - w[0].0) / (w[1].0 - w[0].0)).clamp(0.0, 1.0);
+                return w[0].1 + (w[1].1 - w[0].1) * f;
+            }
+        }
+        a.last().unwrap().1
+    }
+}
+
+/// A wall `len` long, `h` high and `t` thick (x along it, y up, z from 0 to `t`) with arched
+/// `openings` through it. `breaks` are extra x positions to put band boundaries at (where the
+/// caller bends the wall). Openings must lie inside the wall, apart, with crowns below `h`.
+pub fn arcade_wall(len: f64, h: f64, t: f64, openings: &[Opening], breaks: &[f64]) -> Vec<Tri> {
+    let mut xs = vec![0.0, len];
+    xs.extend(breaks.iter().copied().filter(|&x| x > 0.0 && x < len));
+    for o in openings {
+        xs.extend(o.arch().iter().map(|p| p.0));
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let spans: Vec<Vec<Span>> = xs
+        .windows(2)
+        .map(|w| {
+            let m = (w[0] + w[1]) / 2.0;
+            match openings.iter().find(|o| m > o.x0 && m < o.x1()) {
+                Some(o) => {
+                    let mut s = Vec::new();
+                    if o.sill > 0.0 {
+                        s.push(Span { lo: [0.0; 2], hi: [o.sill; 2] });
+                    }
+                    s.push(Span { lo: [o.at(w[0]), o.at(w[1])], hi: [h; 2] });
+                    s
+                }
+                None => vec![Span { lo: [0.0; 2], hi: [h; 2] }],
+            }
+        })
+        .collect();
+    elevation(&xs, &spans, t)
+}
+
+/// A wall with the opening `o` (its `x0` ignored) at its middle: a gateway, later a bridge span.
+pub fn arched_wall(len: f64, h: f64, t: f64, o: Opening) -> Vec<Tri> {
+    arcade_wall(len, h, t, &[Opening { x0: (len - o.w) / 2.0, ..o }], &[])
+}
+
+/// A wall with `n` openings like `o` (its `x0` ignored), evenly spaced with equal piers between
+/// them and at the ends.
+pub fn arcade(len: f64, h: f64, t: f64, n: usize, o: Opening) -> Vec<Tri> {
+    let pier = (len - n as f64 * o.w) / (n + 1) as f64;
+    let ops: Vec<Opening> = (0..n).map(|i| Opening { x0: pier + i as f64 * (o.w + pier), ..o }).collect();
+    arcade_wall(len, h, t, &ops, &[])
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;
@@ -276,6 +462,26 @@ pub(crate) mod tests {
         check("prism", prism(&quad, -1.0, 1.0), prism_area(&quad) * 2.0);
         let rev: Vec<DVec2> = quad.iter().rev().copied().collect();
         check("prism reversed", prism(&rev, -1.0, 1.0), prism_area(&quad) * 2.0);
+        // Walls in elevation: the slab minus each opening's area, times the thickness.
+        let hole = |o: &Opening| {
+            let mut pts = vec![DVec2::new(o.x0, o.sill)];
+            pts.extend(o.arch().iter().map(|p| DVec2::new(p.0, p.1)));
+            pts.push(DVec2::new(o.x1(), o.sill));
+            prism_area(&pts)
+        };
+        for pointed in [false, true] {
+            let o = Opening { x0: 2.5, w: 3.0, sill: 0.5, spring: 2.0, pointed };
+            check("arched wall", arched_wall(8.0, 6.0, 1.2, o), (48.0 - hole(&o)) * 1.2);
+            let to_ground = Opening { sill: 0.0, ..o };
+            check("arched wall to the ground", arched_wall(8.0, 6.0, 1.2, to_ground), (48.0 - hole(&to_ground)) * 1.2);
+            let ops: Vec<Opening> = (0..3).map(|i| Opening { x0: 1.0 + 4.0 * i as f64, w: 2.5, sill: 0.0, spring: 1.5, pointed }).collect();
+            let area: f64 = ops.iter().map(hole).sum();
+            // Bends inside an opening and between them split bands without changing the solid.
+            check("arcade with breaks", arcade_wall(13.0, 5.0, 1.0, &ops, &[2.0, 4.5, 9.3]), (65.0 - area) * 1.0);
+            let o = Opening { x0: 0.0, w: 2.5, sill: 0.0, spring: 1.5, pointed };
+            check("arcade", arcade(14.0, 5.0, 1.0, 3, o), (70.0 - 3.0 * hole(&o)) * 1.0);
+        }
+        check("plain wall", arcade_wall(5.0, 2.0, 0.5, &[], &[1.0, 3.0]), 5.0);
         // Hip: prism minus two corner pyramids; just require closed and positive.
         let (h, _) = roof(4.0, 2.0, 1.0, 1.0, true, 0.0);
         assert_closed(&h);

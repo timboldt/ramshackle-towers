@@ -6,6 +6,7 @@
 
 pub mod layout;
 pub mod paths;
+pub mod sites;
 pub mod terrain;
 
 use serde::Serialize;
@@ -33,6 +34,12 @@ pub struct Stats {
     pub max_legs: usize,
     /// Climbs that could not be laid out.
     pub unrouted: usize,
+    pub walls: usize,
+    /// Arched openings in the retaining walls.
+    pub arches: usize,
+    pub strips: usize,
+    /// Total strip length along the house bands, in metres.
+    pub strip_len: f64,
 }
 
 pub struct Crag {
@@ -50,10 +57,12 @@ pub fn build(par: &Params) -> Crag {
     let mut layout = t.layout;
     let circ = paths::build(&layout, par, &mut rng);
     layout.paths = circ.paths;
+    let sites = sites::build(&mut layout, par, &mut rng);
     let mut stats = stats(&layout);
     stats.max_legs = circ.max_legs;
     let mut pieces = vec![t.piece];
     pieces.extend(circ.pieces);
+    pieces.extend(sites.pieces);
     let mut lines = t.lines;
     lines.extend(circ.lines);
     Crag { layout, scene: Scene { pieces, lines }, guide_yaw: 0.0, stats }
@@ -67,6 +76,13 @@ fn terraces(l: &Layout) -> &[layout::Tier] {
 /// Columns fully on the town flank.
 fn town_columns(l: &Layout) -> impl Iterator<Item = usize> + '_ {
     (0..l.angles.len()).filter(|&k| l.town[k] > 0.999)
+}
+
+/// Length of a strip along the middle of its house band.
+fn strip_len(l: &Layout, s: &layout::Strip) -> f64 {
+    let (inner, outer) = sites::house_band(l, s.tier);
+    let m = (s.a0 + s.a1) / 2.0;
+    (s.a1 - s.a0) * (l.radius_at(&inner, m) + l.radius_at(&outer, m)) / 2.0
 }
 
 /// Grade of a sloped edge, in degrees.
@@ -90,6 +106,10 @@ fn stats(l: &Layout) -> Stats {
         max_grade,
         max_legs: 0,
         unrouted: p.unrouted,
+        walls: l.walls.len(),
+        arches: l.walls.iter().map(|w| w.openings.len()).sum(),
+        strips: l.strips.len(),
+        strip_len: l.strips.iter().map(|s| strip_len(l, s)).sum(),
         tiers: l.tiers.len(),
         height: l.summit().y,
         radius: l.tiers[0].outer.iter().copied().fold(0.0, f64::max),
@@ -143,6 +163,119 @@ mod tests {
             assert!(d >= 0.9 * par.castle_size, "{tag}: summit edge {k} only {d} from centre");
         }
         check_paths(&c, &tag);
+        check_walls(&c, &tag);
+        check_strips(&c, &tag);
+    }
+
+    /// Distance from `p` to triangle `t`.
+    fn tri_dist(p: glam::DVec3, t: &crate::mesh::Tri) -> f64 {
+        let n = crate::mesh::tri_normal(t).normalize();
+        let d = (p - t[0]).dot(n);
+        let q = p - n * d;
+        let inside = (0..3).all(|i| (t[(i + 1) % 3] - t[i]).cross(q - t[i]).dot(n) >= -1e-9);
+        if inside {
+            return d.abs();
+        }
+        (0..3)
+            .map(|i| {
+                let (a, b) = (t[i], t[(i + 1) % 3]);
+                let s = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+                (a + (b - a) * s).distance(p)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// M3: retaining walls.
+    fn check_walls(c: &Crag, tag: &str) {
+        use glam::{DVec2, DVec3};
+        let l = &c.layout;
+        let p = &l.paths;
+        let rock = &c.scene.pieces[0].tris;
+        let n_town = (0..l.angles.len()).filter(|&k| l.town[k] > 0.5).count();
+        assert!(!l.walls.is_empty() || n_town < 2 || l.tiers.len() < 3, "{tag}: no walls");
+        for w in &l.walls {
+            let top = l.tiers[w.tier].y;
+            let lo = &l.tiers[w.tier - 1];
+            let inner_lo = lo.inner.as_ref().unwrap();
+            assert!(w.foot > lo.y && w.foot < top, "{tag}: wall foot {} outside its face", w.foot);
+            let (outer, inner) = w.lines(l, terrain::WALL_T);
+            // Stands on rock: both foot corners at every column lie on the rock's surface; and
+            // behind the stairs, inside the face's base line.
+            for (j, &k) in w.cols.iter().enumerate() {
+                for q in [outer[j], inner[j]] {
+                    let q = DVec3::new(q.x, w.foot, q.y);
+                    let d = rock.iter().map(|t| tri_dist(q, t)).fold(f64::INFINITY, f64::min);
+                    assert!(d < 1e-6, "{tag}: wall foot {d} m off the rock at column {k}");
+                }
+                assert!(w.outer[j] <= inner_lo[k] - 0.5, "{tag}: wall face in front of the face's base line");
+                assert_eq!(w.outer[j], l.tiers[w.tier].outer[k], "{tag}: terrace edge is not the wall's face");
+            }
+            let cum = sites::cumulative(&outer);
+            // Arches clear of the gaps and inside the wall, crowns below the terrace.
+            for o in &w.openings {
+                assert!(o.x0 > 0.0 && o.x1() < *cum.last().unwrap(), "{tag}: arch off the wall");
+                assert!(w.foot + o.apex() < top - 1.0, "{tag}: arch crown too high");
+                assert!(w.gaps.iter().all(|g| o.x1() + 0.5 < g.0 || o.x0 - 0.5 > g.1), "{tag}: arch under a parapet gap");
+            }
+            // No path corridor passes through the wall's solid, except over its top in a gap.
+            let band: Vec<[DVec2; 4]> = (0..outer.len() - 1).map(|j| [outer[j], outer[j + 1], inner[j + 1], inner[j]]).collect();
+            let in_wall = |q: DVec2| band.iter().any(|b| sites::point_in(b, q));
+            for e in &p.edges {
+                let (a, b) = (p.nodes[e.a].p, p.nodes[e.b].p);
+                let corr = p.corridor(e);
+                // Trimmed at the ends: where a path turns, the next edge's corridor covers the corner.
+                for q in sites::samples(&corr, e.width / 2.0, 0.05) {
+                    if !in_wall(q) {
+                        continue;
+                    }
+                    let (ab, len2) = (DVec2::new(b.x - a.x, b.z - a.z), DVec2::new(b.x - a.x, b.z - a.z).length_squared());
+                    let f = if len2 > 0.0 { ((q - DVec2::new(a.x, a.z)).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                    let y = a.y + (b.y - a.y) * f;
+                    let s = sites::project(&outer, &cum, q).0;
+                    let gap = w.gaps.iter().any(|g| s > g.0 && s < g.1);
+                    let solid_top = if gap { top } else { top + sites::PARAPET_H };
+                    let arch = w.openings.iter().any(|o| s > o.x0 && s < o.x1() && y - w.foot < o.spring);
+                    assert!(!(y > w.foot + 1e-6 && y < solid_top - 1e-6 && !arch), "{tag}: {:?} corridor at y {y:.2} passes through the wall of tier {} at s {s:.2} (q {q:?}, edge {a:?} → {b:?}, gaps {:?}, wall len {:.1}, q radius {:.2})", e.kind, w.tier, w.gaps, cum.last().unwrap(), q.length());
+                }
+            }
+        }
+    }
+
+    /// M3: terrace strips.
+    fn check_strips(c: &Crag, tag: &str) {
+        let l = &c.layout;
+        let p = &l.paths;
+        assert!(!l.strips.is_empty(), "{tag}: no terrace strips");
+        for s in &l.strips {
+            let ip = l.polygon(&sites::house_band(l, s.tier).0);
+            assert!(s.a1 > s.a0 && strip_len(l, s) >= sites::MIN_STRIP, "{tag}: short strip");
+            // Deep enough for a house, by true distance: every outer-edge point is at least a
+            // house depth from the face's base line.
+            let m = s.poly.len() / 2;
+            for q in &s.poly[m..] {
+                let d = sites::dist_to(&ip, *q);
+                assert!(d >= terrain::HOUSE_DEPTH, "{tag}: strip on tier {} only {d:.2} m deep", s.tier);
+            }
+            // Clear of every corridor at its height.
+            let (y0, y1) = (l.tiers[s.tier].y, l.tiers[s.tier + 1].y);
+            for e in &p.edges {
+                let (a, b) = (p.nodes[e.a].p, p.nodes[e.b].p);
+                if a.y.min(b.y) < y0 || a.y.max(b.y) > y1 {
+                    continue;
+                }
+                for q in sites::samples(&p.corridor(e), e.width / 2.0, 0.1) {
+                    assert!(!sites::point_in(&s.poly, q), "{tag}: {:?} corridor crosses a strip on tier {} at {q:?}", e.kind, s.tier);
+                }
+            }
+        }
+        // Strips do not overlap.
+        for (i, a) in l.strips.iter().enumerate() {
+            for b in &l.strips[i + 1..] {
+                if a.tier == b.tier {
+                    assert!(a.a1 <= b.a0 + 1e-9 || b.a1 <= a.a0 + 1e-9, "{tag}: strips overlap");
+                }
+            }
+        }
     }
 
     /// M2: the path graph.

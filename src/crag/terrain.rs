@@ -6,7 +6,7 @@ use std::f64::consts::{PI, TAU};
 
 use glam::DVec3;
 
-use super::layout::{Layout, Tier};
+use super::layout::{Layout, Tier, Wall};
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Tri, orient};
 use crate::params::Params;
 use crate::rng::Rng;
@@ -17,6 +17,11 @@ pub const COLUMNS: usize = 14;
 pub const HOUSE_DEPTH: f64 = 7.0;
 pub const PATH_W: f64 = 1.5;
 pub const WALL_T: f64 = 1.0;
+/// Clearance between a path and the parapet. Outlines are inset radially, so on an oblique chord
+/// the square distance is a little less than the radial one: this covers the difference.
+pub const PATH_CLEAR: f64 = 0.2;
+/// Radial inset of a tier's path centreline from its outer edge.
+pub const PATH_IN: f64 = WALL_T + PATH_CLEAR + PATH_W / 2.0;
 /// A stair standing on the terrace against the face above (decision 5).
 pub const STAIR_W: f64 = 2.0;
 /// Minimum radial width of a terrace on the town flank.
@@ -37,6 +42,25 @@ const FLANK_SOFT: f64 = 30.0 * PI / 180.0;
 const FACE_CLEAR: f64 = 0.3;
 /// Annotation lines sit this far off the rock so the depth test sees them.
 const LINE_LIFT: f64 = 0.3;
+/// A retaining wall covers this fraction of its face's rise, from the top (decision 6).
+const WALL_FRAC: (f64, f64) = (0.4, 0.8);
+/// A wall's outer face stays at least this far inside the base line of its face, so stairs
+/// standing against the face pass in front of it.
+const WALL_CLEAR: f64 = 0.6;
+/// A terrace needs at least this much width at a column to carry a wall there.
+const WALL_MIN_TIER: f64 = 3.0;
+
+/// How one face is cut: the height of the break (a retaining wall's foot, or just a facet edge)
+/// and, per column, whether a wall stands there and the rock's radius at each row.
+struct Cut {
+    foot: f64,
+    wall: Vec<bool>,
+    /// Rock radius at the face's top edge (cut back to the wall's inner face where there is one).
+    top: Vec<f64>,
+    /// Rock radius at the foot height: inside the wall's notch, and at its outer face.
+    notch: Vec<f64>,
+    out: Vec<f64>,
+}
 
 pub struct Terrain {
     pub layout: Layout,
@@ -112,31 +136,37 @@ pub fn build(par: &Params, rng: &mut Rng) -> Terrain {
         tiers_rev.push(Tier { y: ys[i], outer, inner: Some(inner), run });
     }
     tiers_rev.reverse();
-    let layout = Layout { angles, town, tiers: tiers_rev, paths: Default::default() };
+    let mut layout = Layout { angles, town, tiers: tiers_rev, paths: Default::default(), walls: Vec::new(), strips: Vec::new() };
+    let cuts = cut_faces(&mut layout, par, rng);
 
     // Profile of each column from the summit edge down to the skirt's foot: (radius, height) rows.
-    // Each face gets a mid row at a random height fraction with some radial jitter, so faces break
-    // into a few large facets.
+    // Per face: its top edge, the rock at the foot height (inside a wall's notch, then at the
+    // wall's outer face; the same point where there is no wall), a mid row with radial jitter so
+    // faces break into a few large facets, and the base line; then the tier's outer edge.
     let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
     let top = layout.summit();
     rows.push((0..n).map(|k| (top.outer[k], top.y)).collect());
     for i in (0..nt - 1).rev() {
-        let (up, lo) = (&layout.tiers[i + 1], &layout.tiers[i]);
+        let lo = &layout.tiers[i];
+        let c = &cuts[i];
         let inner = lo.inner.as_ref().unwrap();
-        let rise = up.y - lo.y;
+        rows.push((0..n).map(|k| (c.notch[k], c.foot)).collect());
+        rows.push((0..n).map(|k| (c.out[k], c.foot)).collect());
         rows.push(
             (0..n)
                 .map(|k| {
                     let t = rng.range(0.35, 0.65);
-                    let r = up.outer[k] + (1.0 - t) * up.run[k] + rng.signed() * (0.3 * up.run[k] + 0.5);
+                    let span = inner[k] - c.out[k];
+                    let r = c.out[k] + (1.0 - t) * span + rng.signed() * (0.3 * span + 0.3);
                     // Never past the face's base line: stairs stand against it (decision 5).
-                    let r = r.min(inner[k] - FACE_CLEAR);
-                    (r, lo.y + t * rise)
+                    let r = r.min(inner[k] - FACE_CLEAR).max(c.out[k]);
+                    (r, lo.y + t * (c.foot - lo.y))
                 })
                 .collect(),
         );
         rows.push((0..n).map(|k| (inner[k], lo.y)).collect());
-        rows.push((0..n).map(|k| (lo.outer[k], lo.y)).collect());
+        let edge = if i > 0 { cuts[i - 1].top.clone() } else { lo.outer.clone() };
+        rows.push((0..n).map(|k| (edge[k], lo.y)).collect());
     }
     let apron = &layout.tiers[0];
     let skirt_run: Vec<f64> = (0..n).map(|_| SKIRT_H / rng.range(55.0f64, 65.0).to_radians().tan()).collect();
@@ -167,32 +197,105 @@ pub fn build(par: &Params, rng: &mut Rng) -> Terrain {
         tris.push(orient([bot_c, last[k1], last[k]], bot_c + DVec3::Y));
     }
 
-    let lines = face_lines(&layout, &pts, rng);
+    let lines = face_lines(&layout, &cuts, &pts, rng);
     Terrain { layout, piece: Piece::new(tris, Mat::Rock, Kind::Rock), lines }
+}
+
+/// Decide where each face breaks and where the town flank gets retaining walls (decision 6);
+/// record the walls and move each walled tier's outer edge out to the wall's face.
+fn cut_faces(l: &mut Layout, par: &Params, rng: &mut Rng) -> Vec<Cut> {
+    let n = l.angles.len();
+    let nt = l.tiers.len();
+    let dir = par.town_dir.to_radians();
+    let off = |a: f64| {
+        let d = (a - dir).rem_euclid(TAU);
+        d.min(TAU - d)
+    };
+    let k0 = (0..n).min_by(|&a, &b| off(l.angles[a]).total_cmp(&off(l.angles[b]))).unwrap();
+    let mut cuts = Vec::new();
+    for i in 0..nt - 1 {
+        let (lo, up) = (&l.tiers[i], &l.tiers[i + 1]);
+        let inner = lo.inner.as_ref().unwrap();
+        let rise = up.y - lo.y;
+        let foot = up.y - rng.range(WALL_FRAC.0, WALL_FRAC.1) * rise;
+        let natural = |k: usize| inner[k] + (up.outer[k] - inner[k]) * (foot - lo.y) / rise;
+        // Contiguous town columns around the town direction, under a terrace (not the summit).
+        let wu = up.width();
+        let ok = |k: usize| i + 2 < nt && l.town[k] > 0.5 && wu[k] >= WALL_MIN_TIER;
+        let mut cols = Vec::new();
+        if ok(k0) {
+            let (mut a, mut count) = (k0, 1);
+            while count < n - 1 && ok((a + n - 1) % n) {
+                a = (a + n - 1) % n;
+                count += 1;
+            }
+            let mut b = k0;
+            while count < n - 1 && ok((b + 1) % n) {
+                b = (b + 1) % n;
+                count += 1;
+            }
+            cols = (0..count).map(|j| (a + j) % n).collect();
+        }
+        if cols.len() < 2 {
+            cols.clear();
+        }
+        let mut wall = vec![false; n];
+        cols.iter().for_each(|&k| wall[k] = true);
+        let mut c = Cut { foot, wall, top: up.outer.clone(), notch: vec![0.0; n], out: vec![0.0; n] };
+        for k in 0..n {
+            let run = inner[k] - up.outer[k];
+            if c.wall[k] {
+                let r = natural(k).min(inner[k] - WALL_CLEAR);
+                c.out[k] = r;
+                c.notch[k] = r - WALL_T;
+                c.top[k] = r - WALL_T;
+            } else {
+                let r = natural(k) + rng.signed() * (0.2 * run + 0.3);
+                let r = r.min(inner[k] - FACE_CLEAR).max(up.outer[k] + 0.05 * run);
+                c.out[k] = r;
+                c.notch[k] = r;
+            }
+        }
+        if !cols.is_empty() {
+            let outer: Vec<f64> = cols.iter().map(|&k| c.out[k]).collect();
+            l.walls.push(Wall { tier: i + 1, cols: cols.clone(), foot, outer, gaps: Vec::new(), openings: Vec::new() });
+        }
+        cuts.push(c);
+    }
+    // The wall's top is the terrace's new outer edge (the parapet's outer face).
+    for w in &l.walls {
+        for (j, &k) in w.cols.iter().enumerate() {
+            l.tiers[w.tier].outer[k] = w.outer[j];
+        }
+    }
+    cuts
 }
 
 /// Fracture lines down each face, lifted off the surface. No horizontal strata: on near-vertical
 /// faces they stack into cake layers.
-fn face_lines(layout: &Layout, pts: &[Vec<DVec3>], rng: &mut Rng) -> Vec<Line> {
+fn face_lines(layout: &Layout, cuts: &[Cut], pts: &[Vec<DVec3>], rng: &mut Rng) -> Vec<Line> {
     let n = layout.angles.len();
     let lift = |p: DVec3| {
         let h = DVec3::new(p.x, 0.0, p.z);
         p + h.normalize_or_zero() * LINE_LIFT
     };
     let mut lines = Vec::new();
-    // Face f joins rows 3f (top edge), 3f+1 (mid) and 3f+2 (base).
+    // Face f (from the top) joins rows 5f (top edge), 5f+2 (foot), 5f+3 (mid) and 5f+4 (base).
     let faces = layout.tiers.len() - 1;
     for f in 0..faces {
-        let (top, mid, base) = (&pts[3 * f], &pts[3 * f + 1], &pts[3 * f + 2]);
+        let (top, foot, mid, base) = (&pts[5 * f], &pts[5 * f + 2], &pts[5 * f + 3], &pts[5 * f + 4]);
+        let wall = &cuts[faces - 1 - f].wall;
         for _ in 0..5 + rng.below(5) {
             let k = rng.below(n);
             let k1 = (k + 1) % n;
             let s = rng.range(0.15, 0.85);
             let at = |row: &Vec<DVec3>, s: f64| lift(row[k].lerp(row[k1], s.clamp(0.05, 0.95)));
             let mut line = Vec::new();
-            if rng.chance(0.6) {
+            // On masonry, fractures stop at the wall's foot.
+            if !(wall[k] || wall[k1]) && rng.chance(0.6) {
                 line.push(at(top, s));
             }
+            line.push(at(foot, s + rng.signed() * 0.05));
             line.push(at(mid, s + rng.signed() * 0.08));
             line.push(at(base, s + rng.signed() * 0.1));
             lines.push(Line { cat: Cat::Contour, pts: line });
@@ -226,11 +329,13 @@ mod tests {
     fn upward_faces_are_tier_tops() {
         let t = terrain(3);
         let ys: Vec<f64> = t.layout.tiers.iter().map(|t| t.y).collect();
+        let feet: Vec<f64> = t.layout.walls.iter().map(|w| w.foot).collect();
+        assert!(!feet.is_empty(), "no retaining walls");
         for tri in &t.piece.tris {
             let n = tri_normal(tri).normalize();
             let flat = tri.iter().all(|p| p.y == tri[0].y);
             if flat && n.y > 0.0 {
-                assert!(ys.contains(&tri[0].y), "flat top at {} is not a tier", tri[0].y);
+                assert!(ys.contains(&tri[0].y) || feet.contains(&tri[0].y), "flat top at {} is not a tier or a wall's ledge", tri[0].y);
             }
             if ys.contains(&tri[0].y) && flat {
                 assert!(n.y > 0.999, "triangle at a tier height faces {n:?}");

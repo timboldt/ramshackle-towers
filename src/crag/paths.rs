@@ -14,7 +14,7 @@ use std::f64::consts::{PI, TAU};
 use glam::{DMat4, DVec2, DVec3};
 
 use super::layout::{Edge, EdgeKind, Layout, Node, Paths, ray_hit};
-use super::terrain::{PATH_W, SKIRT_H, STAIR_W, WALL_T};
+use super::terrain::{PATH_CLEAR, PATH_IN, PATH_W, SKIRT_H, STAIR_W, WALL_T};
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Tri, transform_pts, transform_tris};
 use crate::params::Params;
 use crate::prims;
@@ -373,17 +373,16 @@ pub fn build(l: &Layout, par: &Params, rng: &mut Rng) -> Circulation {
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let inset = if i + 1 == nt { SUMMIT_IN } else { WALL_T + PATH_W / 2.0 };
-            l.polygon(&t.outer.iter().map(|r| r - inset).collect::<Vec<_>>())
+            if i + 1 == nt { l.polygon(&t.outer.iter().map(|r| r - SUMMIT_IN).collect::<Vec<_>>()) } else { l.polygon(&l.inset(&t.outer, PATH_IN)) }
         })
         .collect();
     let k0 = (0..n).min_by(|&a, &b| unwrap(l.angles[a]).abs().total_cmp(&unwrap(l.angles[b]).abs())).unwrap();
 
     // Columns (increasing angle) where a climb from tier `lo` with `legs` legs fits.
     let columns = |lo: usize, legs: usize| -> Vec<usize> {
-        let need = GAP + legs as f64 * STAIR_W + SPARE + PATH_W + WALL_T;
+        let need = GAP + legs as f64 * STAIR_W + SPARE + PATH_W + WALL_T + PATH_CLEAR;
         let (wl, wu) = (l.tiers[lo].width(), l.tiers[lo + 1].width());
-        let ok = |k: usize| wl[k] >= need && (lo + 2 == nt || wu[k] >= PATH_W + WALL_T + SPARE) && unwrap(l.angles[k]).abs() <= MAX_SPREAD;
+        let ok = |k: usize| wl[k] >= need && (lo + 2 == nt || wu[k] >= PATH_W + WALL_T + PATH_CLEAR + SPARE) && unwrap(l.angles[k]).abs() <= MAX_SPREAD;
         if !ok(k0) {
             return vec![];
         }

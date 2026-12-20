@@ -17,6 +17,53 @@ pub struct Layout {
     pub tiers: Vec<Tier>,
     /// Circulation from the town gate to the summit (M2).
     pub paths: Paths,
+    /// Retaining walls under the town-flank terraces (M3).
+    pub walls: Vec<Wall>,
+    /// Buildable terrace strips: the house band of each town terrace minus the path corridors (M3).
+    pub strips: Vec<Strip>,
+}
+
+/// A retaining wall: the top of the face under a town-flank terrace, from a ledge cut in the rock
+/// up to the terrace, then a parapet (plan, decision 6). Its outer face runs through one point
+/// per spanned column, so it follows the crag's polar frame; its inner face is `WALL_T` further
+/// in along each column's ray, where the rock is cut back to meet it.
+#[derive(Clone, Debug)]
+pub struct Wall {
+    /// The tier it holds up: the wall's top is this tier's height.
+    pub tier: usize,
+    /// Spanned columns, contiguous, in increasing angle.
+    pub cols: Vec<usize>,
+    /// Height of the rock ledge it stands on.
+    pub foot: f64,
+    /// Outer face radius per spanned column (the tier's outer edge there).
+    pub outer: Vec<f64>,
+    /// Parapet gaps where a path crosses the wall's top, as arc-length ranges along the outer face.
+    pub gaps: Vec<(f64, f64)>,
+    /// Arched openings through the wall, in its elevation (x: arc length along the outer face,
+    /// y: height above the foot).
+    pub openings: Vec<crate::prims::Opening>,
+}
+
+impl Wall {
+    /// Outer and inner face lines (plan view), one point per spanned column.
+    pub fn lines(&self, l: &Layout, thick: f64) -> (Vec<DVec2>, Vec<DVec2>) {
+        let at = |k: usize, r: f64| DVec2::new(l.angles[k].cos(), l.angles[k].sin()) * r;
+        let o = self.cols.iter().zip(&self.outer).map(|(&k, &r)| at(k, r)).collect();
+        let i = self.cols.iter().zip(&self.outer).map(|(&k, &r)| at(k, r - thick)).collect();
+        (o, i)
+    }
+}
+
+/// A buildable strip of a town terrace: the band between the face's base line and the path, over
+/// an angular range free of stairs and alleys.
+#[derive(Clone, Debug)]
+pub struct Strip {
+    pub tier: usize,
+    /// Angular range (radians, increasing; may exceed π).
+    pub a0: f64,
+    pub a1: f64,
+    /// Plan polygon: inner edge from a0 to a1, then the outer edge back.
+    pub poly: Vec<DVec2>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -117,6 +164,24 @@ impl Layout {
         let poly = self.polygon(radii);
         let d = DVec2::new(phi.cos(), phi.sin());
         ray_hit(DVec2::ZERO, d, &poly).unwrap_or(0.0)
+    }
+
+    /// The outline `radii` moved in by at least `d` square to each of its edges: each column
+    /// moves along its ray by `d / cos α`, α being the larger angle between the ray and the
+    /// normals of the two edges beside it.
+    pub fn inset(&self, radii: &[f64], d: f64) -> Vec<f64> {
+        let poly = self.polygon(radii);
+        let n = poly.len();
+        (0..n)
+            .map(|k| {
+                let ray = poly[k].normalize_or_zero();
+                let cos = [(poly[(k + n - 1) % n], poly[k]), (poly[k], poly[(k + 1) % n])]
+                    .iter()
+                    .map(|(a, b)| (*b - *a).perp().normalize_or_zero().dot(ray).abs())
+                    .fold(1.0, f64::min);
+                radii[k] - d / cos.max(0.5)
+            })
+            .collect()
     }
 
     /// Outline with these radii as a plan-view polygon (x, z).
