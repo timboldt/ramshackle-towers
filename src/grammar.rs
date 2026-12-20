@@ -2,9 +2,15 @@
 //!
 //! A jagged rock gets a stone root house on top. Then, until the module count is reached, we pick
 //! a host (weighted toward higher, less crowded houses) and propose a child house or tower in one
-//! of four [`Mode`]s. A proposal is rejected if its box hits any module other than its host. Each
-//! bottom corner must then find support: resting on something, a vertical stilt, or a diagonal
-//! brace back toward the host. Always visibly supported, never adequately: that is the whimsy.
+//! of five [`Mode`]s. A proposal is rejected if its box hits any module other than its host. Each
+//! bottom corner of a house must then find support: resting on something, a vertical stilt, or a
+//! diagonal brace back toward the host. Always visibly supported, never adequately: that is the
+//! whimsy.
+//!
+//! Towers never stand on stilts, and the underside of a tower is never seen: its cylinder runs
+//! down until its whole bottom circle is buried in something solid (a roof or house below, or
+//! rock). Where that would mean a long drop to rock, or there is nothing below, a jagged rock
+//! pillar rises to carry it instead.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -27,6 +33,16 @@ const REST_GAP: f64 = 0.15;
 const MAX_KIDS: usize = 5;
 /// After this many failed top/terrace/stilt proposals, a host only gets side children.
 const TOP_FAIL_LIMIT: u32 = 6;
+/// How far a tower may run down to bury its base, and how deep it goes into what it stands in.
+const MAX_DROP: f64 = 4.0;
+const EMBED: f64 = 0.25;
+/// The bottom circle is checked just under the bottom face and this far under it, so the face is
+/// inside with room.
+const BURY_MARGIN: f64 = 0.05;
+/// A tower that would run down further than this to reach rock gets a rock pillar instead.
+const ROCK_REACH: f64 = 1.5;
+/// How deep a tower sits in the top of its rock pillar.
+const PILLAR_SINK: f64 = 0.3;
 /// Placement attempts allowed per requested module.
 const TRIES_PER_MODULE: usize = 150;
 
@@ -45,6 +61,8 @@ pub enum Mode {
     Stilts,
     /// Hangs off an outward-facing wall at some height.
     Side,
+    /// A tower through the host's roof, which stays.
+    Through,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +92,8 @@ pub struct Module {
     pub h: f64,
     /// Roof rise above the walls.
     pub rise: f64,
+    /// Towers: how far the cylinder runs below the module's origin to bury its base.
+    pub drop: f64,
     /// Index of the roof piece, until a terrace removes it.
     pub roof: Option<usize>,
     /// Collision box: body plus roof, or body only once the roof is gone.
@@ -114,6 +134,10 @@ pub struct Stats {
     pub no_support: usize,
     pub too_long: usize,
     pub skipped: usize,
+    /// Towers whose base could not be buried or carried on a pillar.
+    pub no_base: usize,
+    /// Towers carried on rock pillars.
+    pub pillars: usize,
 }
 
 pub struct Tower {
@@ -316,14 +340,19 @@ impl Builder<'_> {
         let covers = ox.abs() < cw * 0.7 && oz.abs() < cd * 0.7;
         let mode = if !has_roof {
             Mode::Top
-        } else if !roof_landed && (covers || is_tower || self.rng.chance(0.75)) {
-            Mode::Terrace
         } else if is_tower {
-            return None;
+            // Replace the roof, or go through it (its base then sinks into the roof).
+            if !roof_landed && self.rng.chance(0.5) { Mode::Terrace } else { Mode::Through }
+        } else if !roof_landed && (covers || self.rng.chance(0.75)) {
+            Mode::Terrace
         } else {
             Mode::Stilts
         };
-        let y = h + if mode == Mode::Stilts { rise + self.r(0.25, 0.7) } else { 0.0 };
+        let y = h + match mode {
+            Mode::Stilts => rise + self.r(0.25, 0.7),
+            Mode::Through => rise + 0.2,
+            _ => 0.0,
+        };
         let swap = self.rng.chance(0.15);
         Some((mode, v(ox, y, oz), swap))
     }
@@ -432,6 +461,9 @@ impl Builder<'_> {
         }
         // A terrace replaces the host's roof, so that roof can't hold anything up.
         let doomed_roof = if mode == Mode::Terrace { parent.and_then(|p| self.mods[p].roof) } else { None };
+        if let Shape::Tower { .. } = c.shape {
+            return self.place_tower(c, parent, doomed_roof, level);
+        }
         let mut stilts = Vec::new();
         let mut landed = Vec::new();
         for &corner in &c.corners {
@@ -477,11 +509,201 @@ impl Builder<'_> {
             self.mods[p].kids += 1;
         }
         self.mods.push(Module {
-            shape: c.shape, m: c.m, yaw: c.yaw, level, h: c.h, rise: c.rise,
+            shape: c.shape, m: c.m, yaw: c.yaw, level, h: c.h, rise: c.rise, drop: 0.0,
             roof: Some(roof), obb: c.obb, body_obb: c.body_obb,
             kids: 0, roof_landed: false, top_fails: 0,
         });
         true
+    }
+
+    /// Is `q` inside a solid piece (rock, a house body or a roof, not `skip`)?
+    fn buried(&self, q: DVec3, skip: Option<usize>) -> bool {
+        self.pieces.iter().enumerate().any(|(i, p)| Some(i) != skip && matches!(p.kind, Kind::Rock | Kind::Body | Kind::Roof) && collide::inside(q, &p.tris))
+    }
+
+    /// Bury tower `c`'s base, or raise a rock pillar under it; on success add it and return true.
+    fn place_tower(&mut self, c: Candidate, parent: Option<usize>, doomed_roof: Option<usize>, level: u32) -> bool {
+        let Shape::Tower { r, .. } = c.shape else { unreachable!("place_tower takes towers") };
+        let solid = move |i: usize, p: &Piece| Some(i) != doomed_roof && matches!(p.kind, Kind::Rock | Kind::Body | Kind::Roof);
+        // The bottom circle: its centre and points just inside its rim, in local space.
+        let disc: Vec<DVec3> = std::iter::once(DVec3::ZERO).chain((0..12).map(|i| {
+            let a = i as f64 / 12.0 * TAU;
+            v(a.cos() * r * 0.99, 0.0, a.sin() * r * 0.99)
+        })).collect();
+        let at = |drop: f64| -> Vec<DVec3> {
+            [0.005, BURY_MARGIN].iter().flat_map(|&d| disc.iter().map(move |p| c.m.transform_point3(*p - DVec3::Y * (drop + d)))).collect()
+        };
+        // Run down until every point of the bottom circle is inside something solid.
+        let mut drop = 0.0;
+        let mut sunk = false;
+        let mut only_rock = true;
+        for _ in 0..8 {
+            let open: Vec<DVec3> = at(drop).into_iter().filter(|&q| !self.buried(q, doomed_roof)).collect();
+            if open.is_empty() {
+                sunk = true;
+                break;
+            }
+            let mut need: f64 = 0.0;
+            for q in open {
+                match collide::nearest(q + DVec3::Y * 0.05, DVec3::NEG_Y, MAX_DROP - drop + 0.05, &self.pieces, solid) {
+                    Some(h) => {
+                        need = need.max(h.t - 0.05);
+                        only_rock &= self.pieces[h.piece].kind == Kind::Rock;
+                    }
+                    None => need = f64::INFINITY,
+                }
+            }
+            drop += need + EMBED;
+            if drop > MAX_DROP {
+                break;
+            }
+        }
+        let mut pillar = None;
+        if !sunk || (only_rock && drop > ROCK_REACH) {
+            match self.pillar(&c, r, parent) {
+                Some(p) => {
+                    pillar = Some(p);
+                    drop = PILLAR_SINK;
+                }
+                None => {
+                    self.stats.no_base += 1;
+                    return false;
+                }
+            }
+        }
+        // The part below the origin must not run into a module other than the host or those it
+        // stands in.
+        let bottom = at(drop);
+        let stands_in: Vec<usize> = (0..self.pieces.len()).filter(|&i| solid(i, &self.pieces[i]) && bottom.iter().any(|&q| collide::inside(q, &self.pieces[i].tris))).filter_map(|i| self.owner[i]).collect();
+        if drop > 0.0 {
+            let ext = Obb::new(&c.m, v(0.0, -drop / 2.0, 0.0), v((r - 0.07).max(0.05), (drop / 2.0 - 0.07).max(0.02), (r - 0.07).max(0.05)));
+            if self.mods.iter().enumerate().any(|(i, m)| Some(i) != parent && !stands_in.contains(&i) && m.obb.intersects(&ext)) {
+                self.stats.collide += 1;
+                return false;
+            }
+        }
+
+        // Commit: the cylinder runs down to its buried base.
+        let id = self.mods.len();
+        if let (Some(p), Some(roof)) = (parent, doomed_roof) {
+            self.pieces[roof].tris.clear();
+            let host = &mut self.mods[p];
+            host.roof = None;
+            host.obb = host.body_obb;
+        }
+        if let Some((tris, lines)) = pillar {
+            self.lines.extend(lines);
+            self.add(Piece::new(tris, Mat::Rock, Kind::Rock), None);
+            self.stats.pillars += 1;
+        }
+        let mut body = prims::cylinder(r, c.h + drop, 24);
+        transform_tris(&mut body, &(c.m * DMat4::from_translation(v(0.0, -drop, 0.0))));
+        // Where it runs into roofs, houses and rock: junction lines. A roof it meets can no
+        // longer be replaced by a terrace.
+        let mut landed = Vec::new();
+        for i in 0..self.pieces.len() {
+            if !solid(i, &self.pieces[i]) || self.pieces[i].tris.is_empty() {
+                continue;
+            }
+            let segs = collide::meet(&body, &self.pieces[i].tris);
+            if segs.is_empty() {
+                continue;
+            }
+            if self.pieces[i].kind == Kind::Roof && let Some(o) = self.owner[i] {
+                landed.push(o);
+            }
+            self.lines.extend(segs.into_iter().map(|s| Line { cat: Cat::Edge, pts: s.to_vec() }));
+        }
+        for i in stands_in {
+            landed.push(i);
+        }
+        for m in landed {
+            if self.mods[m].roof.is_some() {
+                self.mods[m].roof_landed = true;
+            }
+        }
+        self.add(Piece::new(body, Mat::Stone, Kind::Body), Some(id));
+        let roof = self.add(c.roof, Some(id));
+        self.lines.extend(c.lines);
+        if let Some(p) = parent {
+            self.mods[p].kids += 1;
+        }
+        let grow = |o: Obb| Obb { center: o.center - o.axes[1] * (drop / 2.0), half: o.half + DVec3::Y * (drop / 2.0), ..o };
+        self.mods.push(Module {
+            shape: c.shape, m: c.m, yaw: c.yaw, level, h: c.h, rise: c.rise, drop,
+            roof: Some(roof), obb: grow(c.obb), body_obb: grow(c.body_obb),
+            kids: 0, roof_landed: false, top_fails: 0,
+        });
+        true
+    }
+
+    /// A jagged rock pillar under tower `c` (radius `r`), from the rock or the ground below up to
+    /// the tower's origin, or None if anything but rock is in the way.
+    fn pillar(&mut self, c: &Candidate, r: f64, parent: Option<usize>) -> Option<(Vec<Tri>, Vec<Line>)> {
+        let top = c.m.transform_point3(DVec3::ZERO);
+        let rb_max = r * 1.8;
+        // What lies under the pillar's widest footprint: rock, or the ground (y = 0).
+        let mut floor = top.y;
+        for i in 0..13 {
+            let q = if i == 0 { top } else {
+                let a = i as f64 / 12.0 * TAU;
+                top + v(a.cos() * rb_max, 0.0, a.sin() * rb_max)
+            };
+            // The host's own wall may stand beside it.
+            let owner = &self.owner;
+            let hit = collide::nearest(q + DVec3::Y * 0.05, DVec3::NEG_Y, top.y + 1.0, &self.pieces, |i, p| matches!(p.kind, Kind::Rock | Kind::Body | Kind::Roof) && (parent.is_none() || owner[i] != parent));
+            match hit {
+                Some(h) if self.pieces[h.piece].kind != Kind::Rock => return None,
+                Some(h) => floor = floor.min(h.point.y - EMBED),
+                None => floor = floor.min(0.0),
+            }
+        }
+        let height = top.y - floor;
+        if height < 0.2 {
+            return None;
+        }
+        const N: usize = 9;
+        let ang: Vec<f64> = (0..N).map(|i| (i as f64 + self.r(-0.25, 0.25)) / N as f64 * TAU).collect();
+        let rt: Vec<f64> = (0..N).map(|_| r * self.r(1.12, 1.25)).collect();
+        let flare = (0.06 * height).min(0.6);
+        let rb: Vec<f64> = rt.iter().map(|&x| (x * (1.0 + flare) * self.r(0.95, 1.1)).min(rb_max)).collect();
+        let mut tris = prims::frustum(&ang, &rb, &rt, height);
+        let m = DMat4::from_translation(v(top.x, floor, top.z));
+        transform_tris(&mut tris, &m);
+        // Clear of every module but the host, and of every stilt.
+        let half = rb.iter().copied().fold(0.0, f64::max);
+        let obb = Obb::new(&m, v(0.0, height / 2.0, 0.0), v(half - 0.07, height / 2.0 - 0.07, half - 0.07));
+        if self.mods.iter().enumerate().any(|(i, md)| Some(i) != parent && md.obb.intersects(&obb)) {
+            return None;
+        }
+        if self.pieces.iter().any(|p| p.kind == Kind::Stilt && !collide::meet(&tris, &p.tris).is_empty()) {
+            return None;
+        }
+        // The tower's bottom circle must sit inside it.
+        let bottom: Vec<DVec3> = (0..12).map(|i| {
+            let a = i as f64 / 12.0 * TAU;
+            c.m.transform_point3(v(a.cos() * r * 0.99, -PILLAR_SINK - BURY_MARGIN, a.sin() * r * 0.99))
+        }).collect();
+        if !bottom.iter().all(|&q| collide::inside(q, &tris)) {
+            return None;
+        }
+        // Strata rings, as on the main rock, and lines where it meets rock.
+        let mut lines = Vec::new();
+        let mut y = 0.45;
+        while y < height - 0.2 {
+            let f = y / height;
+            let pts = (0..=N).map(|i| {
+                let k = i % N;
+                let rr = (rb[k] + (rt[k] - rb[k]) * f) * 1.015;
+                m.transform_point3(v(ang[k].cos() * rr, y, ang[k].sin() * rr))
+            }).collect();
+            lines.push(Line { cat: Cat::Contour, pts });
+            y += 0.55;
+        }
+        for p in self.pieces.iter().filter(|p| p.kind == Kind::Rock) {
+            lines.extend(collide::meet(&tris, &p.tris).into_iter().map(|s| Line { cat: Cat::Edge, pts: s.to_vec() }));
+        }
+        Some((tris, lines))
     }
 
     /// How one bottom corner is held up: rests on something, a vertical stilt, or a brace toward the host.
@@ -623,6 +845,29 @@ mod tests {
         let p = Params::default();
         assert_eq!(summary(&build(&p)), summary(&build(&p)));
         assert_ne!(summary(&build(&p)), summary(&build(&Params { seed: p.seed + 1, ..p.clone() })));
+    }
+
+    /// Just under every tower's bottom circle is something solid (a roof, a house or rock), so
+    /// its underside never shows. (Towers never ask for stilts: see `place_tower`.)
+    #[test]
+    fn tower_bases_are_buried() {
+        let mut towers = 0;
+        for seed in 1..=60 {
+            let par = Params { seed, towers: 0.6, wobble: [0.5, 0.0, 1.5][seed as usize % 3], overhang: [0.6, 1.4][seed as usize % 2], ..Params::default() };
+            let t = build(&par);
+            let solids: Vec<&Piece> = t.scene.pieces.iter().filter(|p| matches!(p.kind, Kind::Rock | Kind::Body | Kind::Roof)).collect();
+            for md in t.modules.iter().filter(|m| matches!(m.shape, Shape::Tower { .. })) {
+                towers += 1;
+                let Shape::Tower { r, .. } = md.shape else { unreachable!() };
+                for i in 0..=12 {
+                    let a = i as f64 / 12.0 * TAU;
+                    let rr = if i == 12 { 0.0 } else { r * 0.99 };
+                    let q = md.m.transform_point3(v(a.cos() * rr, -md.drop - 0.02, a.sin() * rr));
+                    assert!(solids.iter().any(|p| collide::inside(q, &p.tris)), "seed {seed}: a tower's base shows at {q:?}");
+                }
+            }
+        }
+        assert!(towers > 100, "only {towers} towers placed");
     }
 
     #[test]

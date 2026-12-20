@@ -129,11 +129,11 @@ fn stats(first: u64, n: u64, overrides: &[String]) -> Result<(), String> {
         match &m.stats {
             Stats::Tower { modules, grammar: s } => {
                 if !header {
-                    println!("seed      mods  tries  collide  noSupport  tooLong  skipped    ms");
+                    println!("seed      mods  tries  collide  noSupport  tooLong  skipped  noBase  pillars    ms");
                 }
                 placed += modules;
                 tries += s.tries;
-                println!("{seed:<9} {modules:>4} {:>6} {:>8} {:>10} {:>8} {:>8} {ms:>5.1}", s.tries, s.collide, s.no_support, s.too_long, s.skipped);
+                println!("{seed:<9} {modules:>4} {:>6} {:>8} {:>10} {:>8} {:>8} {:>7} {:>8} {ms:>5.1}", s.tries, s.collide, s.no_support, s.too_long, s.skipped, s.no_base, s.pillars);
             }
             Stats::Crag(s) => {
                 if !header {

@@ -53,19 +53,22 @@ cargo test
 
 ## How it works
 
-**Grammar.** A jagged rock gets a stone root house on top. Then, until the module count is reached, the generator picks a host (weighted toward higher, less crowded houses) and proposes a child house or tower in one of four modes:
+**Grammar.** A jagged rock gets a stone root house on top. Then, until the module count is reached, the generator picks a host (weighted toward higher, less crowded houses) and proposes a child house or tower in one of five modes:
 - `Terrace`: sits on the host; the host's roof is removed.
 - `Top`: sits on a host that is already roofless.
 - `Stilts`: perches above the host's ridge.
 - `Side`: hangs off an outward-facing wall at some height.
+- `Through` (towers only): goes through the host's roof, which stays.
 
-A proposal is rejected if its oriented box hits any module other than its host. Each bottom corner then looks for support:
+A proposal is rejected if its oriented box hits any module other than its host. Each bottom corner of a house then looks for support:
 1. Something within 0.15 below: it rests there.
 2. Otherwise a vertical ray, up to the max stilt length: a stilt.
 3. Otherwise a ~50° diagonal ray back toward the host: a brace.
 4. Otherwise the module is rejected.
 
 That rule (always visibly supported, never adequately) is the source of the whimsy.
+
+Towers never stand on stilts, and the underside of a tower never shows. Its cylinder runs down until its whole bottom circle is buried in a roof, a house or rock below. If that would mean a long drop to rock (over 1.5 units), or there is nothing below within 4 units, a jagged rock pillar rises from the rock or the ground to carry it, provided no other house or stilt is in the way. Where a tower runs into a roof, a house or rock, the crossing is drawn as a line.
 
 **Template.** The page sends its camera matrices; the server renders a CPU depth buffer at the page's size. Edges are crease edges (dihedral angle > 25°, view-independent) or smooth edges, which are drawn only where they are silhouettes for the current eye. Each line is sampled every ~2.5 px and split into visible and hidden runs, comparing against the deepest depth in a 3×3 neighbourhood plus a small tolerance. Shadow zones come from a shadow map plus Lambert facing, traced with marching squares on a 2 px grid and simplified with RDP. Windows, rails, floor lines and rock contours are 3D polylines run through the same visibility test.
 
