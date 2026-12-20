@@ -77,6 +77,7 @@ pub fn template(scene: &Scene, guide_yaw: f64, cam: &Camera, az: f64) -> Templat
         let out = match l.cat {
             Cat::Contour => &mut t.contour,
             Cat::Detail => &mut t.detail,
+            Cat::Edge => &mut t.visible,
         };
         for w in l.pts.windows(2) {
             trace(cam, &frame, eps, w[0], w[1], out, None);

@@ -20,7 +20,7 @@ const layerOn = Object.fromEntries(LAYERS.map(([k]) => [k, true]));
 let group = null, sphere = null, framed = false, W = 2, H = 2;
 
 /* ---------- three.js scene ---------- */
-const MAT_COLOR = {stone: 0xd9d1c3, plank: 0xb48a5e, roof: 0xc76b43, rock: 0x9d968b, timber: 0x6e4d31};
+const MAT_COLOR = {stone: 0xd9d1c3, plank: 0xb48a5e, roof: 0xc76b43, rock: 0x9d968b, timber: 0x6e4d31, earth: 0x8f7a5a};
 const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
@@ -106,7 +106,7 @@ async function load() {
   const eg = new THREE.BufferGeometry();
   eg.setAttribute('position', new THREE.Float32BufferAttribute(m.edges, 3));
   preview.add(new THREE.LineSegments(eg, new THREE.LineBasicMaterial({color: 0x1f2a33})));
-  const lineMat = {contour: new THREE.LineBasicMaterial({color: 0x2a6f99}), detail: new THREE.LineBasicMaterial({color: 0xb03a2e})};
+  const lineMat = {contour: new THREE.LineBasicMaterial({color: 0x2a6f99}), detail: new THREE.LineBasicMaterial({color: 0xb03a2e}), edge: new THREE.LineBasicMaterial({color: 0x222222})};
   for (const l of m.lines) {
     preview.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(l.pts.map(p => new THREE.Vector3(...p))), lineMat[l.cat]));
   }

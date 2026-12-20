@@ -4,6 +4,7 @@
 //! The *layout* (tiers, path graph, terraces, plots, walls) is abstract data that the invariant
 //! tests check; the geometry in `scene` is derived from it.
 
+pub mod fill;
 pub mod layout;
 pub mod paths;
 pub mod sites;
@@ -63,8 +64,13 @@ pub fn build(par: &Params) -> Crag {
     let mut pieces = vec![t.piece];
     pieces.extend(circ.pieces);
     pieces.extend(sites.pieces);
+    // Soil behind the stairs, and the lines where it meets everything else.
+    let others: Vec<&[crate::mesh::Tri]> = pieces.iter().map(|p| p.tris.as_slice()).collect();
+    let fill_lines = fill::edges(&circ.fills, &others);
+    pieces.extend(circ.fills.into_iter().map(|f| crate::mesh::Piece::new(f.tris, crate::mesh::Mat::Earth, crate::mesh::Kind::Fill)));
     let mut lines = t.lines;
     lines.extend(circ.lines);
+    lines.extend(fill_lines);
     Crag { layout, scene: Scene { pieces, lines }, guide_yaw: 0.0, stats }
 }
 

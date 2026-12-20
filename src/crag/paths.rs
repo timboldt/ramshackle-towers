@@ -13,6 +13,7 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DMat4, DVec2, DVec3};
 
+use super::fill;
 use super::layout::{Edge, EdgeKind, Layout, Node, Paths, ray_hit};
 use super::terrain::{PATH_CLEAR, PATH_IN, PATH_W, SKIRT_H, STAIR_W, WALL_T};
 use crate::mesh::{Cat, Kind, Line, Mat, Piece, Tri, transform_pts, transform_tris};
@@ -46,6 +47,9 @@ const MAX_SPREAD: f64 = 160.0 * PI / 180.0;
 pub struct Circulation {
     pub paths: Paths,
     pub pieces: Vec<Piece>,
+    /// Soil banked behind the innermost stair legs (not in `pieces`: the caller adds them, and
+    /// the lines where they meet the rock and walls).
+    pub fills: Vec<fill::Fill>,
     pub lines: Vec<Line>,
     /// Most switchback legs any climb needed.
     pub max_legs: usize,
@@ -53,6 +57,8 @@ pub struct Circulation {
 
 /// One step of a planned climb, in order from its foot.
 enum Op {
+    /// The legs that follow run on band `n` (0: innermost, against the face).
+    Band(usize),
     /// A straight flight from the current point to `to`, `risers` risers of `riser`.
     Flight { to: DVec2, risers: usize },
     /// Level, from the current point to `to`.
@@ -80,8 +86,46 @@ struct Climb {
 }
 
 /// A straight run of flights and landings being built: start, direction, profile (x along the
-/// direction, y) and tread lines, in the run's frame.
-type StraightRun = (DVec2, DVec2, Vec<(f64, f64)>, Vec<Vec<DVec3>>);
+/// direction, y) and tread lines, in the run's frame; and the climb's arc length at its start.
+type StraightRun = (DVec2, DVec2, Vec<(f64, f64)>, Vec<Vec<DVec3>>, f64);
+
+/// The bank behind the innermost leg sits at least this far below its treads and landings.
+const BANK_BELOW: f64 = 0.4;
+
+/// Height of the bank behind the innermost leg at arc length `s` along the climb: one straight
+/// slope from the leg's foot to its top, lowered until it is `BANK_BELOW` under the stair
+/// everywhere. None if the climb has no innermost leg.
+fn bank(c: &Climb, foot: DVec2, base: f64) -> Option<impl Fn(f64) -> f64 + use<>> {
+    let (mut p, mut h, mut s, mut band) = (foot, base, 0.0, usize::MAX);
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for op in &c.ops {
+        let to = match op {
+            Op::Band(b) => {
+                band = *b;
+                if band == 0 {
+                    pts.push((s, h));
+                }
+                continue;
+            }
+            Op::Block(_) => continue,
+            Op::Flight { to, risers } => {
+                h += *risers as f64 * c.riser;
+                *to
+            }
+            Op::Landing(to) | Op::Level(to) => *to,
+        };
+        s += p.distance(to);
+        p = to;
+        if band == 0 {
+            pts.push((s, h));
+        }
+    }
+    let (&(s0, y0), &(s1, y1)) = (pts.first()?, pts.last()?);
+    let slope = if s1 > s0 { (y1 - y0) / (s1 - s0) } else { 0.0 };
+    let line = move |s: f64| y0 + (s - s0) * slope;
+    let under = pts.iter().map(|&(s, y)| line(s) - y).fold(0.0, f64::max) + BANK_BELOW;
+    Some(move |s: f64| line(s) - under)
+}
 
 /// What [`plan`] returns: the ops, the first flight's foot, the top landing (centre, travel
 /// direction, outward normal), the last leg's direction and the legs used.
@@ -202,6 +246,7 @@ fn plan(bands: &[Vec<DVec2>], legs: usize, dir: i32, s0: f64, risers: usize, tre
     let (mut j, mut s) = first.locate(s0);
     let foot = first.at(j, s);
     for l in 0..legs {
+        ops.push(Op::Band(legs - 1 - l));
         let run = Run { pts: &polys[l] };
         let nseg = run.pts.len() - 1;
         loop {
@@ -269,6 +314,7 @@ struct Builder<'a> {
     paths: Paths,
     pieces: Vec<Piece>,
     lines: Vec<Line>,
+    fills: Vec<fill::Fill>,
     cur: usize,
 }
 
@@ -313,16 +359,26 @@ impl Builder<'_> {
         self.step(EdgeKind::Walk, to, y, PATH_W, 0, None);
     }
 
-    fn emit_climb(&mut self, c: &Climb, lo: usize) {
+    fn emit_climb(&mut self, c: &Climb, lo: usize, depth: f64) {
         let base = self.l.tiers[lo].y;
+        let mut band = 0;
+        let bank = bank(c, self.here().0, base);
+        let bank: Option<&dyn Fn(f64) -> f64> = bank.as_ref().map(|f| f as &dyn Fn(f64) -> f64);
+        // Arc length along the climb.
+        let mut s = 0.0;
         // The straight run being built: its start, direction, profile and tread lines (run frame).
         let mut run: Option<StraightRun> = None;
         for op in &c.ops {
             let (p, h) = self.here();
+            let s_here = s;
+            if let Op::Flight { to, .. } | Op::Landing(to) | Op::Level(to) = op {
+                s += p.distance(*to);
+            }
             match op {
+                Op::Band(b) => band = *b,
                 Op::Flight { to, risers } => {
                     let rise = *risers as f64 * c.riser;
-                    let r = run.get_or_insert_with(|| (p, (*to - p).normalize(), vec![(0.0, h)], Vec::new()));
+                    let r = run.get_or_insert_with(|| (p, (*to - p).normalize(), vec![(0.0, h)], Vec::new(), s_here));
                     let x0 = r.2.last().unwrap().0;
                     let x1 = (*to - r.0).dot(r.1);
                     r.3.extend(prims::tread_lines(x0, h, x1, h + rise, STAIR_W, *risers));
@@ -336,24 +392,34 @@ impl Builder<'_> {
                     self.step(EdgeKind::Walk, *to, h, STAIR_W, 0, None);
                 }
                 Op::Level(to) => {
-                    self.flush(run.take(), base);
+                    self.flush(run.take(), base, band, depth, bank);
                     self.step(EdgeKind::Walk, *to, h, STAIR_W, 0, None);
                 }
                 Op::Block(poly) => {
-                    self.flush(run.take(), base);
+                    self.flush(run.take(), base, band, depth, bank);
                     if h > base + 1e-9 {
                         self.pieces.push(Piece::new(prims::prism(poly, base, h), Mat::Stone, Kind::Stair));
+                    }
+                    if let (0, Some(bank)) = (band, bank) {
+                        self.fills.extend(fill::behind_block(poly, base, bank(s_here), depth, hull));
                     }
                 }
             }
         }
-        self.flush(run.take(), base);
+        self.flush(run.take(), base, band, depth, bank);
     }
 
     /// Build a finished straight run as one solid, with its tread lines.
-    fn flush(&mut self, run: Option<StraightRun>, base: f64) {
-        let Some((p, t, profile, lines)) = run else { return };
+    fn flush(&mut self, run: Option<StraightRun>, base: f64, band: usize, depth: f64, bank: Option<&dyn Fn(f64) -> f64>) {
+        let Some((p, t, profile, lines, s0)) = run else { return };
         let m = frame(DVec3::new(p.x, 0.0, p.y), t);
+        if let (0, Some(bank)) = (band, bank) {
+            // The frame's +z is t.perp(); the face is on the side away from the outward normal.
+            let side = -t.perp().dot(outward(t, p)).signum();
+            let (x0, x1) = (profile[0].0, profile[profile.len() - 1].0);
+            let top = [(x0, bank(s0 + x0)), (x1, bank(s0 + x1))];
+            self.fills.extend(fill::behind_run(&top, base, STAIR_W, side, depth, &m));
+        }
         self.pieces.push(Piece::new(placed(prims::stair_run(&profile, STAIR_W, base), &m), Mat::Stone, Kind::Stair));
         for mut pts in lines {
             transform_pts(&mut pts, &m);
@@ -450,11 +516,11 @@ pub fn build(l: &Layout, par: &Params, rng: &mut Rng) -> Circulation {
         climbs.push(found);
     }
 
-    let mut b = Builder { l, paths: Paths::default(), pieces: Vec::new(), lines: Vec::new(), cur: 0 };
+    let mut b = Builder { l, paths: Paths::default(), pieces: Vec::new(), lines: Vec::new(), fills: Vec::new(), cur: 0 };
     let unrouted = climbs.iter().filter(|c| c.is_none()).count();
     let Some(Some(c0)) = climbs.first() else {
         b.paths.unrouted = unrouted;
-        return Circulation { paths: b.paths, pieces: b.pieces, lines: b.lines, max_legs };
+        return Circulation { paths: b.paths, pieces: b.pieces, lines: b.lines, fills: b.fills, max_legs };
     };
 
     // The town gate: on the apron's rim, beside the first climb, with the approach ramp outside it.
@@ -484,7 +550,13 @@ pub fn build(l: &Layout, par: &Params, rng: &mut Rng) -> Circulation {
         let Some(c) = c else { break };
         b.walk_band(&band_poly[lo], c.alley, &unwrap);
         b.step(EdgeKind::Walk, c.foot, l.tiers[lo].y, PATH_W, 0, None);
-        b.emit_climb(c, lo);
+        // The fill reaches from the stair's inner side past the rock's top edge above, so its back
+        // is always inside the rock (perpendicular distance is at least 0.85 of the radial).
+        let up = &l.tiers[lo + 1];
+        let inner = l.tiers[lo].inner.as_ref().unwrap();
+        let rock_top = |k: usize| up.outer[k] - if l.walls.iter().any(|w| w.tier == lo + 1 && w.cols.contains(&k)) { WALL_T } else { 0.0 };
+        let reach = (0..n).filter(|&k| l.town[k] > 0.0).map(|k| inner[k] - rock_top(k)).fold(0.0, f64::max);
+        b.emit_climb(c, lo, (reach + GAP) / 0.85 + 0.5);
         // Top landing and pier.
         let (_, h) = b.here();
         let (top, t) = (c.top, c.top_t);
@@ -497,7 +569,7 @@ pub fn build(l: &Layout, par: &Params, rng: &mut Rng) -> Circulation {
     }
     b.paths.summit = b.cur;
     b.paths.unrouted = unrouted;
-    Circulation { paths: b.paths, pieces: b.pieces, lines: b.lines, max_legs }
+    Circulation { paths: b.paths, pieces: b.pieces, lines: b.lines, fills: b.fills, max_legs }
 }
 
 /// Local frame at `origin` with +x along the plan direction `t` and +y up (a rotation, so

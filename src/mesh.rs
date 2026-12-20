@@ -17,10 +17,11 @@ pub enum Mat {
     Roof,
     Rock,
     Timber,
+    Earth,
 }
 
 impl Mat {
-    pub const ALL: [Mat; 5] = [Mat::Stone, Mat::Plank, Mat::Roof, Mat::Rock, Mat::Timber];
+    pub const ALL: [Mat; 6] = [Mat::Stone, Mat::Plank, Mat::Roof, Mat::Rock, Mat::Timber, Mat::Earth];
 }
 
 /// What a piece is, for the grammar (e.g. roofs can be removed, stilts are not landing surfaces).
@@ -37,6 +38,8 @@ pub enum Kind {
     Stair,
     /// Crag retaining walls and parapets.
     Wall,
+    /// Soil banked behind crag stairs.
+    Fill,
 }
 
 /// A solid made of triangles.
@@ -61,6 +64,9 @@ pub enum Cat {
     Contour,
     /// Windows, doors, rails.
     Detail,
+    /// Where two solids meet and neither mesh has an edge (soil against rock): drawn with the
+    /// visible edges.
+    Edge,
 }
 
 /// A 3D polyline drawn on (just off) a surface.
