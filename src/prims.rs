@@ -50,6 +50,24 @@ pub fn cylinder(r: f64, h: f64, n: usize) -> Vec<Tri> {
     out
 }
 
+/// Upright frustum with `n = rb.len()` sides at angles `ang` (increasing, within one turn): radius
+/// `rb[i]` at y = 0 and `rt[i]` at y = `h`. Jagged radii make a rock pillar.
+pub fn frustum(ang: &[f64], rb: &[f64], rt: &[f64], h: f64) -> Vec<Tri> {
+    let n = ang.len();
+    let at = |i: usize, r: f64, y: f64| v(ang[i % n].cos() * r, y, ang[i % n].sin() * r);
+    let inside = v(0.0, h / 2.0, 0.0);
+    let (cb, ct) = (v(0.0, 0.0, 0.0), v(0.0, h, 0.0));
+    let mut out = Vec::with_capacity(4 * n);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (b0, b1, t0, t1) = (at(i, rb[i], 0.0), at(j, rb[j], 0.0), at(i, rt[i], h), at(j, rt[j], h));
+        quad(&mut out, b0, b1, t1, t0, inside);
+        out.push(orient([cb, b0, b1], inside));
+        out.push(orient([ct, t0, t1], inside));
+    }
+    out
+}
+
 /// Cone with base radius `r` at height `y0` and apex at `y0 + h`.
 pub fn cone(r: f64, y0: f64, h: f64, n: usize) -> Vec<Tri> {
     let base = ring_pts(r, y0, n);
@@ -533,6 +551,9 @@ pub(crate) mod tests {
         // A 64-gon is within 0.2% of the circle's area.
         check("cylinder", cylinder(1.0, 2.0, 64), std::f64::consts::PI * 2.0);
         check("cone", cone(1.0, 0.5, 3.0, 64), std::f64::consts::PI);
+        // A frustum of 64 sides: π h (R² + R r + r²) / 3.
+        let ang: Vec<f64> = (0..64).map(|i| i as f64 / 64.0 * TAU).collect();
+        check("frustum", frustum(&ang, &[2.0; 64], &[1.0; 64], 3.0), std::f64::consts::PI * 3.0 * 7.0 / 3.0);
         check("beam", beam(v(0.0, 0.0, 0.0), v(1.0, 2.0, 2.0), 0.1), 0.01 * 3.0);
         // Gable prism: triangle area (2*hd*rise/2) × length 2*hw.
         let (g, rise) = roof(4.0, 2.0, 1.0, 1.0, false, 0.0);

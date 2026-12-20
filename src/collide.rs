@@ -98,6 +98,20 @@ pub fn nearest(origin: DVec3, dir: DVec3, far: f64, pieces: &[Piece], accept: im
     best
 }
 
+/// Is `p` inside the closed mesh `tris`? Counts crossings of a ray from `p` (either face; its
+/// direction is skewed so it rarely runs along an edge).
+pub fn inside(p: DVec3, tris: &[Tri]) -> bool {
+    let dir = DVec3::new(0.0123, 1.0, 0.0371).normalize();
+    let mut n = 0;
+    for t in tris {
+        let flipped = [t[0], t[2], t[1]];
+        if ray_tri(p, dir, t).is_some() || ray_tri(p, dir, &flipped).is_some() {
+            n += 1;
+        }
+    }
+    n % 2 == 1
+}
+
 /// Where triangle `t` crosses the plane through `o` with unit normal `n`: only if it has corners
 /// strictly on both sides, so a face resting on the plane, or touching it along an edge, does
 /// not count.
@@ -208,6 +222,14 @@ mod tests {
         let mut on = cuboid(0.5, 1.0, 0.5);
         crate::mesh::transform_tris(&mut on, &DMat4::from_translation(DVec3::new(0.0, 2.0, 0.0)));
         assert!(meet(&bx, &on).is_empty());
+    }
+
+    #[test]
+    fn inside_a_solid() {
+        let bx = cuboid(1.0, 2.0, 1.0);
+        assert!(inside(DVec3::new(0.3, 1.0, -0.2), &bx));
+        assert!(!inside(DVec3::new(0.3, 2.1, -0.2), &bx));
+        assert!(!inside(DVec3::new(1.3, 1.0, 0.0), &bx));
     }
 
     #[test]
