@@ -397,6 +397,93 @@ pub fn arcade(len: f64, h: f64, t: f64, n: usize, o: Opening) -> Vec<Tri> {
     arcade_wall(len, h, t, &ops, &[])
 }
 
+/// Crenellation spacing: merlon width, crenel (gap) width, merlon height, depth (for boxes).
+#[derive(Clone, Copy, Debug)]
+pub struct Crenels {
+    pub merlon: f64,
+    pub gap: f64,
+    pub h: f64,
+    pub depth: f64,
+}
+
+/// A crenellated parapet `len` long and `t` thick (x along it, y up, z from 0 to `t`): solid up
+/// to `h`, then merlons `c.h` higher with crenels between them, centred along the length.
+/// `breaks` are extra band boundaries (where the caller bends it). One closed solid.
+pub fn crenellated(len: f64, h: f64, t: f64, c: Crenels, breaks: &[f64]) -> Vec<Tri> {
+    let pitch = c.merlon + c.gap;
+    let n = ((len - c.gap) / pitch).floor().max(0.0) as usize;
+    let start = (len - (n as f64 * pitch - c.gap)) / 2.0;
+    let mut xs = vec![0.0, len];
+    xs.extend(breaks.iter().copied().filter(|&x| x > 0.0 && x < len));
+    for i in 0..n {
+        let x = start + i as f64 * pitch;
+        xs.extend([x, x + c.merlon]);
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let merlon = |m: f64| (0..n).any(|i| {
+        let x = start + i as f64 * pitch;
+        m > x && m < x + c.merlon
+    });
+    let spans: Vec<Vec<Span>> = xs
+        .windows(2)
+        .map(|w| {
+            let top = if merlon((w[0] + w[1]) / 2.0) { h + c.h } else { h };
+            vec![Span { lo: [0.0; 2], hi: [top; 2] }]
+        })
+        .collect();
+    elevation(&xs, &spans, t)
+}
+
+/// Merlons as boxes standing on the rim of a circle of radius `r` at height `y` (centred on the
+/// y axis), `c.depth` deep from the rim inward.
+pub fn merlon_ring(r: f64, y: f64, c: Crenels) -> Vec<Tri> {
+    let n = ((TAU * (r - c.depth / 2.0) / (c.merlon + c.gap)).round() as usize).max(4);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let a = i as f64 / n as f64 * TAU;
+        let mut b = cuboid(c.merlon / 2.0, c.h, c.depth / 2.0);
+        let m = glam::DMat4::from_rotation_translation(glam::DQuat::from_rotation_y(-a - std::f64::consts::FRAC_PI_2), v(a.cos() * (r - c.depth / 2.0), y, a.sin() * (r - c.depth / 2.0)));
+        crate::mesh::transform_tris(&mut b, &m);
+        out.extend(b);
+    }
+    out
+}
+
+/// Merlons as boxes along the edges of a `2*hx` × `2*hz` rectangle (centred on the y axis) at
+/// height `y`: a square one at each corner, the rest spaced along each side, none touching.
+pub fn merlon_rect(hx: f64, hz: f64, y: f64, c: Crenels) -> Vec<Tri> {
+    let d = c.depth;
+    let mut out = Vec::new();
+    let mut put = |x: f64, z: f64, ex: f64, ez: f64| {
+        let mut b = cuboid(ex, c.h, ez);
+        b.iter_mut().flatten().for_each(|p| *p += v(x, y, z));
+        out.extend(b);
+    };
+    for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        put(sx * (hx - d / 2.0), sz * (hz - d / 2.0), d / 2.0, d / 2.0);
+    }
+    // Along a side of half-length `half`: merlons between the corner ones, a crenel from each.
+    let along = |half: f64| -> Vec<f64> {
+        let free = 2.0 * (half - d) - c.gap;
+        let pitch = c.merlon + c.gap;
+        let n = (free / pitch).floor().max(0.0) as usize;
+        let x0 = -(n as f64 * pitch - c.gap) / 2.0 + c.merlon / 2.0;
+        (0..n).map(|i| x0 + i as f64 * pitch).collect()
+    };
+    for x in along(hx) {
+        for sz in [-1.0, 1.0] {
+            put(x, sz * (hz - d / 2.0), c.merlon / 2.0, d / 2.0);
+        }
+    }
+    for z in along(hz) {
+        for sx in [-1.0, 1.0] {
+            put(sx * (hx - d / 2.0), z, d / 2.0, c.merlon / 2.0);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;
@@ -482,6 +569,16 @@ pub(crate) mod tests {
             check("arcade", arcade(14.0, 5.0, 1.0, 3, o), (70.0 - 3.0 * hole(&o)) * 1.0);
         }
         check("plain wall", arcade_wall(5.0, 2.0, 0.5, &[], &[1.0, 3.0]), 5.0);
+        // Crenellations: 3 merlons in a 5.4 wall (centred, 0.6 crenels), with bends.
+        let c = Crenels { merlon: 1.0, gap: 0.6, h: 0.8, depth: 0.5 };
+        check("crenellated", crenellated(5.4, 1.0, 0.5, c, &[0.3, 2.5]), (5.4 * 1.0 + 3.0 * 1.0 * 0.8) * 0.5);
+        let ring = merlon_ring(3.0, 2.0, c);
+        let n = ring.len() / 12;
+        check("merlon ring", ring, n as f64 * 1.0 * 0.8 * 0.5);
+        let rect = merlon_rect(4.0, 3.0, 2.0, c);
+        let n = rect.len() / 12;
+        assert!(n > 8, "merlon rect: {n} merlons");
+        assert_closed(&rect);
         // Hip: prism minus two corner pyramids; just require closed and positive.
         let (h, _) = roof(4.0, 2.0, 1.0, 1.0, true, 0.0);
         assert_closed(&h);

@@ -109,7 +109,19 @@ Original spec:
 - New prims: `arched_wall` (a thick wall slab with one round or pointed arch opening through it, closed mesh) and `arcade` (n openings). These also serve gates now and bridges later.
 - Tests: no wall crosses a path corridor except where the path passes through an arch; walls stand on rock; prims are closed.
 
-### M4: Castle on the summit
+### M4: Castle on the summit (done)
+As built (`src/crag/castle.rs`):
+- **Curtain line:** the summit ring with convex corners beside edges under 8 m (or turning under 8°) dropped, so it stays inside the summit, then inset 3.6 m (the widest tower stands on the rock). The curtain is 2.4 m thick and 8–11 m to the wall walk, with a crenellated parapet (one solid in elevation, `prims::crenellated`) along its outer edge; body and parapet are separate solids, so the walk shows as a line. It runs the long way round from one gate tower to the other, bent onto the line like the retaining walls.
+- **Gate:** at the curtain line's point nearest the pier's end, square to the wall there (the pier comes in square to the face below it, so the path may turn up to ~65° at the gate; mean 13°). A gatehouse block with a 3.2 m round or pointed arched passage (`arched_wall`), crenellated, 2–3 m above the walk, flanked by two r 2.9–3.2 towers on the line. It is set back from straddling the line, then narrowed, where a corner of the summit would put its front corners within 0.3 m of the edge. The path goes from the pier's end onto the gate's axis, through the passage and on to the keep's door.
+- **Towers:** at convex corners turning 15° or more, then along runs at 14–18 m spacing, at least 3 m apart (along the wall and across it). r 2.2–2.9, 2.5–5.5 m above the walk; conical roofs (55%) or merlon boxes on the rim (`prims::merlon_ring`).
+- **Keep:** a 10–13 × 8–11 m box, 16–22 m tall, with a hip or gable roof or crenellations, and a tall spired tower at a back corner (plus a smaller one at the opposite front corner half the time). On the gate's axes, which are the guide axes. Placed by sampling (beyond the court's centre from the gate first), 1.5 m clear of the curtain, its towers, the gatehouse and the walk to its door, which must approach from in front; shrunk if nothing fits.
+- **Junction lines:** the template draws only mesh edges, so where castle solids interpenetrate (curtain into towers, keep into its towers, roofs into towers) the triangle–triangle crossings are added as `Cat::Edge` lines (`collide::meet`).
+- **New prims:** `crenellated`, `merlon_ring`, `merlon_rect` (with `Crenels` sizes).
+- **Tests (200 seeds):** the curtain's outer face, every tower and the gatehouse stand on the summit; tower centres lie on the wall line and towers stand apart; there are at least 4 towers; the keep and its towers are inside the court and clear of the curtain towers and gatehouse (`Obb`); the guide yaw is the keep's; the path stays on the gate's axis through the passage and reaches the keep's door, and no castle corridor passes through a tower or beside the passage in the gatehouse.
+- **Stats** (100 seeds, defaults): about 10 towers, a 144 m curtain line, keep 19 m; every seed fits a keep.
+- **Debugging:** `debug-png` and `svg` take `--zoom` and `--at x,y,z` to frame a detail (the summit: `--zoom 4 --at 0,98,0`; `town_dir=58` turns the town flank toward the default camera).
+
+Original spec:
 - Simplify the summit ring (minimum edge length about 8 m), then inset it to get the **curtain wall** line, with a crenellated parapet (merlons as boxes).
 - **Towers** at convex corners and on long runs (spacing about 15–25 m): cylinders with conical or crenellated tops, and some taller than the wall.
 - **Gatehouse** where the path reaches the summit: an `arched_wall` flanked by two towers.

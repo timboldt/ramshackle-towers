@@ -4,6 +4,7 @@
 //! The *layout* (tiers, path graph, terraces, plots, walls) is abstract data that the invariant
 //! tests check; the geometry in `scene` is derived from it.
 
+pub mod castle;
 pub mod fill;
 pub mod layout;
 pub mod paths;
@@ -41,12 +42,20 @@ pub struct Stats {
     pub strips: usize,
     /// Total strip length along the house bands, in metres.
     pub strip_len: f64,
+    /// Towers on the curtain wall, counting the two at the gate.
+    pub towers: usize,
+    /// Length of the curtain wall's centre line, gate included.
+    pub curtain_len: f64,
+    /// Height of the keep's main block (0: no keep fitted).
+    pub keep_h: f64,
+    /// Angle between the arriving path and the curtain's normal at the gate, in degrees.
+    pub gate_skew: f64,
 }
 
 pub struct Crag {
     pub layout: Layout,
     pub scene: Scene,
-    /// Yaw of the plan axes buildings snap to (the keep's, from M4).
+    /// Yaw of the plan axes buildings snap to: the keep's.
     pub guide_yaw: f64,
     pub stats: Stats,
 }
@@ -59,11 +68,14 @@ pub fn build(par: &Params) -> Crag {
     let circ = paths::build(&layout, par, &mut rng);
     layout.paths = circ.paths;
     let sites = sites::build(&mut layout, par, &mut rng);
+    let castle = castle::build(&mut layout, par, &mut rng);
     let mut stats = stats(&layout);
     stats.max_legs = circ.max_legs;
+    stats.gate_skew = castle.gate_skew;
     let mut pieces = vec![t.piece];
     pieces.extend(circ.pieces);
     pieces.extend(sites.pieces);
+    pieces.extend(castle.pieces);
     // Soil behind the stairs, and the lines where it meets everything else.
     let others: Vec<&[crate::mesh::Tri]> = pieces.iter().map(|p| p.tris.as_slice()).collect();
     let fill_lines = fill::edges(&circ.fills, &others);
@@ -71,7 +83,8 @@ pub fn build(par: &Params) -> Crag {
     let mut lines = t.lines;
     lines.extend(circ.lines);
     lines.extend(fill_lines);
-    Crag { layout, scene: Scene { pieces, lines }, guide_yaw: 0.0, stats }
+    lines.extend(castle.lines);
+    Crag { layout, scene: Scene { pieces, lines }, guide_yaw: castle.yaw, stats }
 }
 
 /// Terraces are the tiers strictly between the apron and the summit.
@@ -116,6 +129,14 @@ fn stats(l: &Layout) -> Stats {
         arches: l.walls.iter().map(|w| w.openings.len()).sum(),
         strips: l.strips.len(),
         strip_len: l.strips.iter().map(|s| strip_len(l, s)).sum(),
+        towers: l.castle.as_ref().map_or(0, |c| c.towers.len()),
+        curtain_len: l.castle.as_ref().map_or(0.0, |c| {
+            let mut pts = c.wall.clone();
+            pts.push(c.wall[0]);
+            *sites::cumulative(&pts).last().unwrap()
+        }),
+        keep_h: l.castle.as_ref().and_then(|c| c.keep.first()).map_or(0.0, |k| k.h),
+        gate_skew: 0.0,
         tiers: l.tiers.len(),
         height: l.summit().y,
         radius: l.tiers[0].outer.iter().copied().fold(0.0, f64::max),
@@ -171,6 +192,82 @@ mod tests {
         check_paths(&c, &tag);
         check_walls(&c, &tag);
         check_strips(&c, &tag);
+        check_castle(&c, &tag);
+    }
+
+    /// M4: the castle.
+    fn check_castle(c: &Crag, tag: &str) {
+        use glam::{DVec2, DVec3};
+        let l = &c.layout;
+        let p = &l.paths;
+        let k = l.castle.as_ref().expect("a castle");
+        let summit = l.polygon(&l.summit().outer);
+        let on_summit = |q: DVec2, margin: f64| sites::point_in(&summit, q) && sites::dist_to(&summit, q) >= margin;
+        // Stands on the summit: the curtain's outer face, every tower and the gatehouse.
+        for q in castle::offset_open(&k.wall, -k.thick / 2.0) {
+            assert!(on_summit(q, 0.5), "{tag}: curtain off the summit at {q:?}");
+        }
+        for t in &k.towers {
+            assert!(on_summit(t.c, t.r + 0.1), "{tag}: tower at {:?} off the summit", t.c);
+            // Tower centres on the wall line.
+            assert!(sites::dist_to(&k.wall, t.c) < 1e-6, "{tag}: tower off the wall line");
+        }
+        for q in k.gate.corners() {
+            assert!(on_summit(q, 0.1), "{tag}: gatehouse off the summit at {q:?}");
+        }
+        // Towers stand apart.
+        for (i, a) in k.towers.iter().enumerate() {
+            for b in &k.towers[i + 1..] {
+                assert!(a.c.distance(b.c) >= a.r + b.r + 0.5, "{tag}: towers touch");
+            }
+        }
+        assert!(k.towers.len() >= 4, "{tag}: only {} towers", k.towers.len());
+        // Keep inside the wall, clear of the towers and gatehouse; its axes are the guide axes.
+        let court = castle::offset(&k.wall, k.thick / 2.0);
+        let keep = k.keep.first().unwrap_or_else(|| panic!("{tag}: no keep"));
+        let clear = castle::KEEP_CLEAR - 1e-9;
+        for q in keep.corners() {
+            assert!(sites::point_in(&court, q) && sites::dist_to(&court, q) >= clear, "{tag}: keep corner outside the court");
+        }
+        for t in &k.keep_towers {
+            assert!(sites::point_in(&court, t.c) && sites::dist_to(&court, t.c) >= t.r + clear, "{tag}: keep tower outside the court");
+            assert!(k.towers.iter().all(|w| w.c.distance(t.c) >= w.r + t.r + clear), "{tag}: keep tower hits a curtain tower");
+        }
+        assert!(k.towers.iter().all(|w| keep.dist(w.c) >= w.r + clear), "{tag}: keep hits a curtain tower");
+        let obb = |b: &layout::Block| {
+            let m = glam::DMat4::from_rotation_translation(glam::DQuat::from_rotation_y((-b.u.y).atan2(b.u.x)), DVec3::new(b.c.x, 0.0, b.c.y));
+            crate::collide::Obb::new(&m, DVec3::ZERO, DVec3::new(b.half.x, 1.0, b.half.y))
+        };
+        assert!(!obb(keep).intersects(&obb(&k.gate)), "{tag}: keep hits the gatehouse");
+        assert!((c.guide_yaw - (-keep.u.y).atan2(keep.u.x)).abs() < 1e-12, "{tag}: guide yaw is not the keep's");
+        // The path: from the pier's end to the gate on the curtain line, in along the passage,
+        // then to the keep's door.
+        let flat = |i: usize| DVec2::new(p.nodes[i].p.x, p.nodes[i].p.z);
+        let mut chain = vec![p.summit];
+        while let Some(e) = p.edges.iter().find(|e| e.a == *chain.last().unwrap()) {
+            chain.push(e.b);
+        }
+        assert!(chain.len() == 3 || chain.len() == 4, "{tag}: path in the castle has {} nodes", chain.len());
+        let (door, inside) = (chain[chain.len() - 1], chain[chain.len() - 2]);
+        let g = &k.gate;
+        let lat = |i: usize| (flat(i) - g.c).dot(g.u);
+        assert!(lat(p.summit).abs() < k.opening / 2.0, "{tag}: the pier ends beside the gate ({:.2})", lat(p.summit));
+        for &i in &chain[1..chain.len() - 1] {
+            assert!(lat(i).abs() < 1e-6, "{tag}: the path leaves the gate's axis");
+        }
+        assert!((flat(inside) - g.c).dot(g.u.perp()) > g.half.y, "{tag}: the path does not run through the passage");
+        assert!(keep.dist(flat(door)) < 1e-9, "{tag}: the walk does not reach the keep");
+        for e in p.edges.iter().filter(|e| chain[..chain.len() - 1].contains(&e.a)) {
+            for q in sites::samples(&p.corridor(e), e.width / 2.0, 0.05) {
+                if k.gate.dist(q) == 0.0 {
+                    let lat = (q - k.gate.c).dot(k.gate.u).abs();
+                    assert!(lat < k.opening / 2.0, "{tag}: path through the gatehouse beside its passage ({lat:.2})");
+                }
+                for t in k.towers.iter().chain(&k.keep_towers) {
+                    assert!(t.c.distance(q) > t.r, "{tag}: path through a tower");
+                }
+            }
+        }
     }
 
     /// Distance from `p` to triangle `t`.

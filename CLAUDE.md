@@ -9,4 +9,5 @@
 - Template visibility tolerance (`EPS_ABS`, `EPS_REL` in `template.rs`): the absolute part scales with the scene radius above radius 40, so tower scenes (radius 9–31, arbitrary units) are unaffected and crag scenes (metres) get a proportionally larger margin.
 - New knobs go into `Params` (`params.rs`, including `Params::set` for the CLI) and the `P`/`SLIDERS` lists in `web/app.js` (the last `SLIDERS` field says which mode shows the slider).
 - The sun direction rule exists twice: `Camera::sun_dir` in `camera.rs` and `placeSun` in `web/app.js`. Keep them in step.
-- Check visual changes without a browser: `cargo run --release -- debug-png --what template|light|depth --out x.png seed=77` (add `mode=crag` for crags).
+- Check visual changes without a browser: `cargo run --release -- debug-png --what template|light|depth --out x.png seed=77` (add `mode=crag` for crags; `--zoom 4 --at 0,98,0` frames the crag's summit).
+- Where one solid runs into another, the template draws no line at the junction (it only draws mesh edges): add the crossing as `Cat::Edge` lines with `collide::meet`, as the castle does.

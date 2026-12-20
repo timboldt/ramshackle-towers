@@ -73,7 +73,7 @@ fn crosses(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
 
 /// Bend a solid built along +x (x = arc length along the face line, z = 0..`t` from the outer
 /// face in) onto the wall's face lines, lifted by `y0`.
-fn bend(tris: Vec<Tri>, outer: &[DVec2], inner: &[DVec2], cum: &[f64], y0: f64, t: f64) -> Vec<Tri> {
+pub fn bend(tris: Vec<Tri>, outer: &[DVec2], inner: &[DVec2], cum: &[f64], y0: f64, t: f64) -> Vec<Tri> {
     let m = outer.len();
     let map = |p: DVec3| -> DVec3 {
         let j = (0..m - 1).find(|&j| p.x <= cum[j + 1] + 1e-9).unwrap_or(m - 2);

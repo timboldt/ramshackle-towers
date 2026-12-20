@@ -21,6 +21,63 @@ pub struct Layout {
     pub walls: Vec<Wall>,
     /// Buildable terrace strips: the house band of each town terrace minus the path corridors (M3).
     pub strips: Vec<Strip>,
+    /// The castle on the summit (M4).
+    pub castle: Option<Castle>,
+}
+
+/// The castle: a curtain wall round the summit with towers on it, a gatehouse where the path
+/// arrives, and a keep inside. Plan positions are (x, z); heights are above the summit.
+#[derive(Clone, Debug)]
+pub struct Castle {
+    /// The curtain wall's centre line, counter-clockwise from one gate tower round to the other;
+    /// closed by the gate frontage between them, it is the castle's outline.
+    pub wall: Vec<DVec2>,
+    pub thick: f64,
+    /// Height of the wall walk.
+    pub height: f64,
+    /// On the curtain line; the first two flank the gate.
+    pub towers: Vec<Round>,
+    /// Straddles the curtain line where the path arrives; its local x runs across the passage.
+    pub gate: Block,
+    /// Width of the gate passage.
+    pub opening: f64,
+    /// The keep's blocks (the first is the main one, its axes the scene's guide axes) and towers.
+    pub keep: Vec<Block>,
+    pub keep_towers: Vec<Round>,
+}
+
+/// A round tower: centre, radius, height of its walls, and its spire's height (0: crenellated).
+#[derive(Clone, Copy, Debug)]
+pub struct Round {
+    pub c: DVec2,
+    pub r: f64,
+    pub h: f64,
+    pub spire: f64,
+}
+
+/// An upright box: centre, unit local x axis (its local z is `u.perp()`), half extents along
+/// them, and height.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub c: DVec2,
+    pub u: DVec2,
+    pub half: DVec2,
+    pub h: f64,
+}
+
+impl Block {
+    /// Plan corners, counter-clockwise.
+    pub fn corners(&self) -> [DVec2; 4] {
+        let (x, z) = (self.u * self.half.x, self.u.perp() * self.half.y);
+        [self.c - x - z, self.c + x - z, self.c + x + z, self.c - x + z]
+    }
+
+    /// Distance from `p` to the block's footprint (0 inside).
+    pub fn dist(&self, p: DVec2) -> f64 {
+        let d = p - self.c;
+        let l = DVec2::new(d.dot(self.u), d.dot(self.u.perp())).abs() - self.half;
+        l.max(DVec2::ZERO).length()
+    }
 }
 
 /// A retaining wall: the top of the face under a town-flank terrace, from a ledge cut in the rock

@@ -64,8 +64,22 @@ struct ViewArgs {
     /// Light direction, degrees around the vertical relative to the camera
     #[arg(long, default_value_t = -40.0, allow_hyphen_values = true)]
     az: f64,
+    /// Frame a sphere this many times smaller than the scene's (to look at a detail)
+    #[arg(long, default_value_t = 1.0)]
+    zoom: f64,
+    /// Centre of the framing as x,y,z (default: the scene's bounding sphere centre)
+    #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
+    at: Option<DVec3>,
     /// Parameter overrides, e.g. seed=77 overhang=1.2
     overrides: Vec<String>,
+}
+
+fn parse_point(s: &str) -> Result<DVec3, String> {
+    let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>().map_err(|e| e.to_string())).collect::<Result<_, _>>()?;
+    match v[..] {
+        [x, y, z] => Ok(DVec3::new(x, y, z)),
+        _ => Err(format!("expected x,y,z, got {s:?}")),
+    }
 }
 
 impl ViewArgs {
@@ -79,7 +93,7 @@ impl ViewArgs {
 
     fn camera(&self, par: &Params) -> Camera {
         let (c, r) = model::build(par).scene.sphere();
-        Camera::framing(c, r, DVec3::new(0.62, 0.34, 1.0), self.fov, self.w, self.h)
+        Camera::framing(self.at.unwrap_or(c), r / self.zoom, DVec3::new(0.62, 0.34, 1.0), self.fov, self.w, self.h)
     }
 }
 
@@ -123,11 +137,11 @@ fn stats(first: u64, n: u64, overrides: &[String]) -> Result<(), String> {
             }
             Stats::Crag(s) => {
                 if !header {
-                    println!("seed     tiers  height  radius  minTownRing  flights  ramps  walks  maxGrade  legs  unrouted  walls  arches  strips  stripLen    ms");
+                    println!("seed     tiers  height  radius  minTownRing  flights  ramps  walks  maxGrade  legs  unrouted  walls  arches  strips  stripLen  towers  curtain  keepH  gateSkew    ms");
                 }
                 println!(
-                    "{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {:>8} {:>6} {:>6} {:>9.1} {:>5} {:>9} {:>6} {:>7} {:>7} {:>9.0} {ms:>5.1}",
-                    s.tiers, s.height, s.radius, s.min_town_ring, s.flights, s.ramps, s.walks, s.max_grade, s.max_legs, s.unrouted, s.walls, s.arches, s.strips, s.strip_len
+                    "{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {:>8} {:>6} {:>6} {:>9.1} {:>5} {:>9} {:>6} {:>7} {:>7} {:>9.0} {:>7} {:>8.0} {:>6.1} {:>9.1} {ms:>5.1}",
+                    s.tiers, s.height, s.radius, s.min_town_ring, s.flights, s.ramps, s.walks, s.max_grade, s.max_legs, s.unrouted, s.walls, s.arches, s.strips, s.strip_len, s.towers, s.curtain_len, s.keep_h, s.gate_skew
                 );
             }
         }

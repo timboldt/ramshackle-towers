@@ -98,6 +98,77 @@ pub fn nearest(origin: DVec3, dir: DVec3, far: f64, pieces: &[Piece], accept: im
     best
 }
 
+/// Where triangle `t` crosses the plane through `o` with unit normal `n`: only if it has corners
+/// strictly on both sides, so a face resting on the plane, or touching it along an edge, does
+/// not count.
+fn plane_cut(t: &Tri, o: DVec3, n: DVec3) -> Option<(DVec3, DVec3)> {
+    const EPS: f64 = 1e-9;
+    let d = t.map(|p| (p - o).dot(n));
+    if !(d.iter().any(|&x| x > EPS) && d.iter().any(|&x| x < -EPS)) {
+        return None;
+    }
+    let mut pts = Vec::with_capacity(2);
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if d[i].abs() <= EPS {
+            pts.push(t[i]);
+        } else if d[j].abs() > EPS && (d[i] > 0.0) != (d[j] > 0.0) {
+            pts.push(t[i] + (t[j] - t[i]) * (d[i] / (d[i] - d[j])));
+        }
+    }
+    (pts.len() == 2).then(|| (pts[0], pts[1]))
+}
+
+/// The segment where triangles `a` and `b` cross, if they do. Coplanar and merely touching
+/// triangles give none.
+pub fn tri_tri(a: &Tri, b: &Tri) -> Option<[DVec3; 2]> {
+    let (na, nb) = (tri_normal(a).normalize_or_zero(), tri_normal(b).normalize_or_zero());
+    let dir = na.cross(nb);
+    if dir.length_squared() < 1e-12 {
+        return None;
+    }
+    let dir = dir.normalize();
+    let sa = plane_cut(a, b[0], nb)?;
+    let sb = plane_cut(b, a[0], na)?;
+    // Both segments lie on the planes' common line: keep their overlap along it.
+    let span = |s: (DVec3, DVec3)| {
+        let (p, q) = (s.0.dot(dir), s.1.dot(dir));
+        if p <= q { (p, q, s.0, s.1) } else { (q, p, s.1, s.0) }
+    };
+    let (a0, a1, pa, _) = span(sa);
+    let (b0, b1, _, _) = span(sb);
+    let (lo, hi) = (a0.max(b0), a1.min(b1));
+    (hi - lo > 1e-6).then(|| [pa + dir * (lo - a0), pa + dir * (hi - a0)])
+}
+
+/// Lines where the surfaces of two solids cross: the template draws only mesh edges, so where
+/// one solid runs into another (a wall into a tower) the junction has to be added as lines.
+pub fn meet(a: &[Tri], b: &[Tri]) -> Vec<[DVec3; 2]> {
+    let bbox = |t: &[Tri]| t.iter().flatten().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(l, h), p| (l.min(*p), h.max(*p)));
+    let tri_box = |t: &Tri| (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+    let apart = |(l0, h0): (DVec3, DVec3), (l1, h1): (DVec3, DVec3)| l0.cmpgt(h1 + 1e-9).any() || l1.cmpgt(h0 + 1e-9).any();
+    let (ba, bb) = (bbox(a), bbox(b));
+    if apart(ba, bb) {
+        return Vec::new();
+    }
+    let near_b: Vec<(&Tri, (DVec3, DVec3))> = b.iter().map(|t| (t, tri_box(t))).filter(|(_, bx)| !apart(*bx, ba)).collect();
+    let mut out = Vec::new();
+    for ta in a {
+        let bx = tri_box(ta);
+        if apart(bx, bb) {
+            continue;
+        }
+        for (tb, bxb) in &near_b {
+            if !apart(bx, *bxb)
+                && let Some(s) = tri_tri(ta, tb)
+            {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use glam::DQuat;
@@ -122,6 +193,21 @@ mod tests {
         assert!(!obb(0.0, 0.0, 0.0, 1.0).intersects(&obb(2.5, 0.0, q, 1.0)));
         // Diagonal neighbours whose AABBs would overlap but which are separated by an edge axis.
         assert!(!obb(0.0, 0.0, q, 1.0).intersects(&obb(1.5, 1.5, q, 1.0)));
+    }
+
+    #[test]
+    fn meeting_solids() {
+        // A bar through a box: four lines round each of the two places it crosses the box's faces.
+        let bx = cuboid(1.0, 2.0, 1.0);
+        let mut bar = cuboid(2.0, 0.5, 0.25);
+        crate::mesh::transform_tris(&mut bar, &DMat4::from_translation(DVec3::new(0.0, 0.5, 0.0)));
+        let segs = meet(&bx, &bar);
+        let len: f64 = segs.iter().map(|s| s[0].distance(s[1])).sum();
+        assert!((len - 2.0 * (2.0 * 0.5 + 2.0 * 0.5)).abs() < 1e-9, "junction length {len}");
+        // A box resting on another meets it nowhere.
+        let mut on = cuboid(0.5, 1.0, 0.5);
+        crate::mesh::transform_tris(&mut on, &DMat4::from_translation(DVec3::new(0.0, 2.0, 0.0)));
+        assert!(meet(&bx, &on).is_empty());
     }
 
     #[test]
