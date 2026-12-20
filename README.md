@@ -7,6 +7,15 @@ The generator does structure, proportion and perspective. You do the line qualit
 ![Template line layers for seed 77](docs/template-example.png)
 ![Sunlight and cast shadows for seed 77](docs/sunlight-example.png)
 
+### Castle on a crag
+
+A second generator (`mode=crag`) builds a medieval town on a terraced rock crag, crowned by a castle. It has arcaded retaining walls, stair climbs between the terraces, rows of houses and a town gate, all at metre scale (see `docs/castle-on-craig-plan.md`). The template is meant to be finished by hand or by an image model:
+
+![Crag template for seed 4217](docs/crag-template-example.png)
+![The same crag finished by an image model](docs/crag-finished-example.jpg)
+
+*Top: the template, from `debug-png --what template mode=crag seed=4217 tiers=7 crag_height=140 town_dir=35 town_width=210 lean=0.8 castle_size=29`. Bottom: a finished drawing made from this crag's template by an image model (Gemini, AI-generated), which added the cliff, the vegetation and the landscape.*
+
 ## Run
 
 Everything is one Rust binary. No npm: the page loads three.js from a CDN only to display the model.
