@@ -10,6 +10,7 @@ pub mod layout;
 pub mod paths;
 pub mod sites;
 pub mod terrain;
+pub mod town;
 
 use serde::Serialize;
 
@@ -50,6 +51,8 @@ pub struct Stats {
     pub keep_h: f64,
     /// Angle between the arriving path and the curtain's normal at the gate, in degrees.
     pub gate_skew: f64,
+    #[serde(flatten)]
+    pub town: town::TownStats,
 }
 
 pub struct Crag {
@@ -57,6 +60,8 @@ pub struct Crag {
     pub scene: Scene,
     /// Yaw of the plan axes buildings snap to: the keep's.
     pub guide_yaw: f64,
+    /// Which of the scene's pieces are the houses.
+    pub houses: std::ops::Range<usize>,
     pub stats: Stats,
 }
 
@@ -69,13 +74,24 @@ pub fn build(par: &Params) -> Crag {
     layout.paths = circ.paths;
     let sites = sites::build(&mut layout, par, &mut rng);
     let castle = castle::build(&mut layout, par, &mut rng);
+    let town = town::build(&mut layout, par, castle.yaw, &mut rng);
     let mut stats = stats(&layout);
     stats.max_legs = circ.max_legs;
     stats.gate_skew = castle.gate_skew;
+    stats.town = town.stats;
+    // The town gate stands in the skirt, over the ramp: draw where they meet.
+    let gate_lines = {
+        let mut others: Vec<&[crate::mesh::Tri]> = vec![t.piece.tris.as_slice()];
+        others.extend(circ.pieces.iter().filter(|p| p.kind == crate::mesh::Kind::Stair).map(|p| p.tris.as_slice()));
+        town::gate_lines(&town.gate, &others)
+    };
     let mut pieces = vec![t.piece];
     pieces.extend(circ.pieces);
     pieces.extend(sites.pieces);
     pieces.extend(castle.pieces);
+    let houses = pieces.len()..pieces.len() + town.pieces.len();
+    pieces.extend(town.pieces);
+    pieces.extend(town.gate);
     // Soil behind the stairs, and the lines where it meets everything else.
     let others: Vec<&[crate::mesh::Tri]> = pieces.iter().map(|p| p.tris.as_slice()).collect();
     let fill_lines = fill::edges(&circ.fills, &others);
@@ -84,7 +100,9 @@ pub fn build(par: &Params) -> Crag {
     lines.extend(circ.lines);
     lines.extend(fill_lines);
     lines.extend(castle.lines);
-    Crag { layout, scene: Scene { pieces, lines }, guide_yaw: castle.yaw, stats }
+    lines.extend(town.lines);
+    lines.extend(gate_lines);
+    Crag { layout, scene: Scene { pieces, lines }, guide_yaw: castle.yaw, houses, stats }
 }
 
 /// Terraces are the tiers strictly between the apron and the summit.
@@ -137,6 +155,7 @@ fn stats(l: &Layout) -> Stats {
         }),
         keep_h: l.castle.as_ref().and_then(|c| c.keep.first()).map_or(0.0, |k| k.h),
         gate_skew: 0.0,
+        town: Default::default(),
         tiers: l.tiers.len(),
         height: l.summit().y,
         radius: l.tiers[0].outer.iter().copied().fold(0.0, f64::max),
@@ -154,7 +173,7 @@ mod tests {
     fn check(par: &Params) {
         let c = build(par);
         let l = &c.layout;
-        let tag = format!("seed {} tiers {} lean {} town_width {}", par.seed, par.tiers, par.lean, par.town_width);
+        let tag = format!("seed {} tiers {} lean {} town_width {} houses {} axis_jitter {}", par.seed, par.tiers, par.lean, par.town_width, par.houses, par.axis_jitter);
         let n = l.angles.len();
         // Mesh closed and outward.
         for p in &c.scene.pieces {
@@ -193,6 +212,99 @@ mod tests {
         check_walls(&c, &tag);
         check_strips(&c, &tag);
         check_castle(&c, &tag);
+        check_town(&c, &tag);
+    }
+
+    /// M5: plots, houses and the town gate.
+    fn check_town(c: &Crag, tag: &str) {
+        use glam::DVec2;
+        use layout::Block;
+        let l = &c.layout;
+        let p = &l.paths;
+        // Plots lie inside their strips (roofs included) and do not overlap.
+        for (i, a) in l.plots.iter().enumerate() {
+            let inside = l.strips.iter().filter(|s| s.tier == a.tier).any(|s| town::rect_in(&s.poly, &a.roof.corners()));
+            assert!(inside, "{tag}: plot outside every strip on tier {}", a.tier);
+            for b in &l.plots[i + 1..] {
+                assert!(a.tier != b.tier || !a.roof.overlaps(&b.roof), "{tag}: plots overlap on tier {}", a.tier);
+            }
+        }
+        let rock = &c.scene.pieces[0].tris;
+        for h in &l.houses {
+            let y = l.tiers[h.tier].y;
+            let b = &h.body;
+            let fwd = -b.u.perp();
+            let roof = b.grown(town::EAVE);
+            // Faces the path: its front is within 45° of the outward direction.
+            // Faces the path: within 45° of the normal to the chord of the path band across its front.
+            let band = l.polygon(&l.inset(&l.tiers[h.tier].outer, terrain::PATH_IN));
+            let mut closed = band.clone();
+            closed.push(band[0]);
+            let cum = sites::cumulative(&closed);
+            let near = |q: DVec2| {
+                let s = sites::project(&closed, &cum, q).0;
+                let j = (0..closed.len() - 1).find(|&j| s <= cum[j + 1]).unwrap();
+                closed[j].lerp(closed[j + 1], (s - cum[j]) / (cum[j + 1] - cum[j]))
+            };
+            let (fl, fr) = (b.c + fwd * b.half.y - b.u * b.half.x, b.c + fwd * b.half.y + b.u * b.half.x);
+            let t = (near(fr) - near(fl)).normalize();
+            let cos = fwd.dot(DVec2::new(t.y, -t.x));
+            assert!(cos > 0.6, "{tag}: house faces {:.0}° from the path's normal", cos.acos().to_degrees());
+            // No corridor passes through it, at any height it stands over.
+            let top = y + b.h + 2.0 * roof.half.max_element();
+            for e in &p.edges {
+                let (ya, yb) = (p.nodes[e.a].p.y, p.nodes[e.b].p.y);
+                if ya.max(yb) < y - 1e-9 || ya.min(yb) > top {
+                    continue;
+                }
+                for q in sites::samples(&p.corridor(e), 0.0, 0.0) {
+                    assert!(roof.dist(q) > 0.0, "{tag}: {:?} corridor through a house on tier {}", e.kind, h.tier);
+                }
+                assert!(!sites::overlap(&p.corridor(e), &roof.corners()), "{tag}: {:?} corridor overlaps a house on tier {}", e.kind, h.tier);
+            }
+            // Supported: the ground storey's corners lie on the terrace's rock.
+            let ground = Block { c: b.c - fwd * (h.jetty / 2.0), half: b.half - DVec2::new(0.0, h.jetty / 2.0), ..*b };
+            for q in ground.corners() {
+                let q = glam::DVec3::new(q.x, y, q.y);
+                let d = rock.iter().map(|t| tri_dist(q, t)).fold(f64::INFINITY, f64::min);
+                assert!(d < 1e-6, "{tag}: house corner {d} m off the rock on tier {}", h.tier);
+            }
+            // The door opens onto a walk at the house's level.
+            assert!(ground.dist(h.door) < 1e-6, "{tag}: door off the house");
+            let near = p.edges.iter().filter(|e| e.kind == EdgeKind::Walk && p.nodes[e.a].p.y == y && p.nodes[e.b].p.y == y).map(|e| {
+                let corr = p.corridor(e);
+                if sites::point_in(&corr, h.door) { 0.0 } else { sites::dist_to(&corr, h.door) }
+            });
+            let d = near.fold(f64::INFINITY, f64::min);
+            assert!(d <= town::DOOR_REACH, "{tag}: door {d:.2} m from the nearest walk on tier {}", h.tier);
+        }
+        // Houses run into nothing: no solid crosses a house's (the rock included).
+        let houses = &c.scene.pieces[c.houses.clone()];
+        assert_eq!(houses.len(), 2 * l.houses.len() + l.houses.iter().filter(|h| h.jetty > 0.0).count(), "{tag}: house pieces");
+        for h in houses {
+            for o in c.scene.pieces[..c.houses.start].iter().chain(&c.scene.pieces[c.houses.end..]) {
+                assert!(crate::collide::meet(&h.tris, &o.tris).is_empty(), "{tag}: a house runs into a {:?}", o.kind);
+            }
+        }
+        // The town gate: across the ramp, outside the apron, the road through its passage.
+        let Some(g) = &l.town_gate else {
+            assert!(p.unrouted > 0, "{tag}: no town gate");
+            return;
+        };
+        let rim = l.polygon(&l.tiers[0].outer);
+        for t in &g.towers {
+            assert!(!sites::point_in(&rim, t.c) && sites::dist_to(&rim, t.c) >= t.r - 0.3 - 1e-6, "{tag}: gate tower in the apron");
+        }
+        for e in p.edges.iter().filter(|e| e.kind == EdgeKind::Ramp) {
+            for q in sites::samples(&p.corridor(e), 0.0, 0.0) {
+                if g.wall.dist(q) == 0.0 {
+                    assert!((q - g.wall.c).dot(g.wall.u).abs() < g.opening / 2.0, "{tag}: ramp through the gate's masonry");
+                }
+                for t in &g.towers {
+                    assert!(t.c.distance(q) > t.r, "{tag}: ramp through a gate tower");
+                }
+            }
+        }
     }
 
     /// M4: the castle.
@@ -451,6 +563,8 @@ mod tests {
                 tiers: 4 + (seed % 4) as usize,
                 lean: (seed % 5) as f64 / 4.0,
                 town_width: [120.0, 180.0, 240.0][(seed % 3) as usize],
+                houses: [1.0, 0.85, 0.5, 1.0][(seed % 4) as usize],
+                axis_jitter: [0.0, 0.0, 0.5, 1.0, 0.2][(seed % 5) as usize],
                 ..Default::default()
             };
             check(&par);

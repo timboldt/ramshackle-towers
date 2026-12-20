@@ -38,7 +38,7 @@ const GAP: f64 = 0.1;
 const SPARE: f64 = 0.5;
 /// The approach ramp's grade and width.
 const RAMP_DEG: f64 = 11.0;
-const ROAD_W: f64 = 3.0;
+pub const ROAD_W: f64 = 3.0;
 /// The path arrives this far inside the summit's edge (where the castle gate goes, M4).
 const SUMMIT_IN: f64 = 3.0;
 /// Climbs only use columns within this angle of `town_dir`, so nothing wraps round the crag.

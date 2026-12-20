@@ -40,11 +40,15 @@ pub struct Params {
     pub lean: f64,
     /// Crag: summit radius the castle needs, in metres.
     pub castle_size: f64,
+    /// Crag: how many plots get a house, 0 to 1 (fewer downhill and toward the cliff flank).
+    pub houses: f64,
+    /// Crag: 0 = houses square to the keep's axes; 1 = square to their own stretch of path.
+    pub axis_jitter: f64,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Params { mode: Mode::Tower, seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2, tiers: 5, crag_height: 90.0, town_dir: 110.0, town_width: 180.0, lean: 0.8, castle_size: 22.0 }
+        Params { mode: Mode::Tower, seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2, tiers: 5, crag_height: 90.0, town_dir: 110.0, town_width: 180.0, lean: 0.8, castle_size: 22.0, houses: 0.85, axis_jitter: 0.0 }
     }
 }
 
@@ -73,6 +77,8 @@ impl Params {
             "town_width" => self.town_width = num()?,
             "lean" => self.lean = num()?,
             "castle_size" => self.castle_size = num()?,
+            "houses" => self.houses = num()?,
+            "axis_jitter" => self.axis_jitter = num()?,
             _ => return Err(format!("unknown parameter {k:?}")),
         }
         Ok(())

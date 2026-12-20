@@ -136,7 +136,7 @@ pub fn build(par: &Params, rng: &mut Rng) -> Terrain {
         tiers_rev.push(Tier { y: ys[i], outer, inner: Some(inner), run });
     }
     tiers_rev.reverse();
-    let mut layout = Layout { angles, town, tiers: tiers_rev, paths: Default::default(), walls: Vec::new(), strips: Vec::new(), castle: None };
+    let mut layout = Layout { angles, town, tiers: tiers_rev, paths: Default::default(), walls: Vec::new(), strips: Vec::new(), castle: None, plots: Vec::new(), houses: Vec::new(), town_gate: None };
     let cuts = cut_faces(&mut layout, par, rng);
 
     // Profile of each column from the summit edge down to the skirt's foot: (radius, height) rows.
