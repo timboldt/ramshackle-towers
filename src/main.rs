@@ -137,11 +137,11 @@ fn stats(first: u64, n: u64, overrides: &[String]) -> Result<(), String> {
             }
             Stats::Crag(s) => {
                 if !header {
-                    println!("seed     tiers  height  radius  minTownRing  flights  ramps  walks  maxGrade  legs  unrouted  walls  arches  strips  stripLen  towers  curtain  keepH  gateSkew    ms");
+                    println!("seed     tiers  height  radius  minTownRing  flights  ramps  walks  maxGrade  legs  unrouted  walls  arches  strips  stripLen  towers  curtain  keepH  gateSkew  plots  houses  noFit  far  lanes  laneLen    ms");
                 }
                 println!(
-                    "{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {:>8} {:>6} {:>6} {:>9.1} {:>5} {:>9} {:>6} {:>7} {:>7} {:>9.0} {:>7} {:>8.0} {:>6.1} {:>9.1} {ms:>5.1}",
-                    s.tiers, s.height, s.radius, s.min_town_ring, s.flights, s.ramps, s.walks, s.max_grade, s.max_legs, s.unrouted, s.walls, s.arches, s.strips, s.strip_len, s.towers, s.curtain_len, s.keep_h, s.gate_skew
+                    "{seed:<9} {:>5} {:>7.1} {:>7.1} {:>12.1} {:>8} {:>6} {:>6} {:>9.1} {:>5} {:>9} {:>6} {:>7} {:>7} {:>9.0} {:>7} {:>8.0} {:>6.1} {:>9.1} {:>6} {:>7} {:>6} {:>4} {:>6} {:>8.0} {ms:>5.1}",
+                    s.tiers, s.height, s.radius, s.min_town_ring, s.flights, s.ramps, s.walks, s.max_grade, s.max_legs, s.unrouted, s.walls, s.arches, s.strips, s.strip_len, s.towers, s.curtain_len, s.keep_h, s.gate_skew, s.town.plots, s.town.houses, s.town.no_fit, s.town.far, s.town.lanes, s.town.lane_len
                 );
             }
         }

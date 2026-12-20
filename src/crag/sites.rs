@@ -66,7 +66,7 @@ pub fn project(pts: &[DVec2], cum: &[f64], p: DVec2) -> (f64, f64) {
 }
 
 /// Do segments ab and cd cross?
-fn crosses(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
+pub fn crosses(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
     let side = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
     side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
@@ -237,7 +237,7 @@ fn shrink(c: &[DVec2; 4], d: f64) -> [DVec2; 4] {
 }
 
 /// Do the polygons `a` (convex) and `b` (simple) overlap?
-fn overlap(a: &[DVec2], b: &[DVec2]) -> bool {
+pub fn overlap(a: &[DVec2], b: &[DVec2]) -> bool {
     let edges = |p: &[DVec2]| -> Vec<(DVec2, DVec2)> { (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).collect() };
     let (ea, eb) = (edges(a), edges(b));
     a.iter().any(|&q| point_in(b, q)) || b.iter().any(|&q| point_in(a, q)) || ea.iter().any(|&(p, q)| eb.iter().any(|&(r, s)| crosses(p, q, r, s)))

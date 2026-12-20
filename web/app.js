@@ -9,7 +9,7 @@ const stage = $('stage'), canvas = $('gl'), svgBox = $('tpl'), status = $('statu
 /* ---------- state ---------- */
 // Model parameters: each maps 1:1 onto a field of Params in src/params.rs.
 const P = {mode: 'tower', seed: 4217, count: 16, overhang: 0.6, towers: 0.2, wobble: 0.5, stilt: 3.2,
-  tiers: 5, crag_height: 90, town_dir: 110, town_width: 180, lean: 0.8, castle_size: 22};
+  tiers: 5, crag_height: 90, town_dir: 110, town_width: 180, lean: 0.8, castle_size: 22, houses: 0.85, axis_jitter: 0};
 // View settings: not part of the model.
 const V = {fov: 30, az: -40, ink: '#6fc3ea', mode: 'overlay'};
 const LAYERS = [
@@ -153,6 +153,8 @@ const SLIDERS = [
   ['town_width', 'Town flank width (°)', 90, 270, 5, 'crag'],
   ['lean', 'Lean (terraced to sheer cliff)', 0, 1, 0.05, 'crag'],
   ['castle_size', 'Summit radius for the castle (m)', 12, 40, 1, 'crag'],
+  ['houses', 'Houses (share of plots built on)', 0, 1, 0.05, 'crag'],
+  ['axis_jitter', 'House axes (keep\'s to own street)', 0, 1, 0.05, 'crag'],
 ];
 const slider = (k, label, min, max, step, val, shown, mode = '') =>
   `<label class="r"${mode && ` data-for="${mode}"`}>${label}<output id="o-${k}">${shown}</output><input type="range" id="${k}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;

@@ -23,6 +23,52 @@ pub struct Layout {
     pub strips: Vec<Strip>,
     /// The castle on the summit (M4).
     pub castle: Option<Castle>,
+    /// Plots cut along the strips, filled or left as yards, and the houses on them (M5).
+    pub plots: Vec<Plot>,
+    pub houses: Vec<House>,
+    /// The town gate on the apron's rim (M5).
+    pub town_gate: Option<TownGate>,
+}
+
+/// A plot on a strip: the footprint a house's roof may cover (the body is `roof` shrunk by the
+/// eave). Plots on one tier do not overlap.
+#[derive(Clone, Debug)]
+pub struct Plot {
+    pub tier: usize,
+    /// Index of its strip in `Layout::strips`.
+    pub strip: usize,
+    /// Plan rectangle; its local x runs along the front, which is at `c - u.perp() * half.y`.
+    pub roof: Block,
+    pub house: Option<usize>,
+}
+
+/// A house on a plot: a tall, narrow block whose front faces the path and whose back is to the
+/// rock. With a jetty, the ground storey is set back from the front by `jetty`.
+#[derive(Clone, Debug)]
+pub struct House {
+    pub tier: usize,
+    /// The upper storeys' footprint (local x along the front, as the plot's), `h` the eave
+    /// height above the terrace.
+    pub body: Block,
+    pub storeys: usize,
+    pub storey_h: f64,
+    pub jetty: f64,
+    /// Middle of the door's sill, on the ground storey's front face.
+    pub door: DVec2,
+    pub pitch: f64,
+    pub hip: bool,
+}
+
+/// The town gate: an arched wall across the approach ramp just outside the apron's rim, between
+/// two round towers. Heights are above the skirt's foot.
+#[derive(Clone, Debug)]
+pub struct TownGate {
+    /// The wall: local x across the road.
+    pub wall: Block,
+    pub opening: f64,
+    pub towers: [Round; 2],
+    /// Height of the ground under it (the skirt's foot).
+    pub base: f64,
 }
 
 /// The castle: a curtain wall round the summit with towers on it, a gatehouse where the path
@@ -77,6 +123,21 @@ impl Block {
         let d = p - self.c;
         let l = DVec2::new(d.dot(self.u), d.dot(self.u.perp())).abs() - self.half;
         l.max(DVec2::ZERO).length()
+    }
+
+    /// The block grown by `d` on every side (plan only).
+    pub fn grown(&self, d: f64) -> Block {
+        Block { half: self.half + DVec2::splat(d), ..*self }
+    }
+
+    /// Do the footprints overlap (touching counts)? Separating axes in plan.
+    pub fn overlaps(&self, o: &Block) -> bool {
+        let (a, b) = (self.corners(), o.corners());
+        [self.u, self.u.perp(), o.u, o.u.perp()].iter().all(|&ax| {
+            let span = |p: &[DVec2; 4]| p.iter().map(|q| q.dot(ax)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            let ((a0, a1), (b0, b1)) = (span(&a), span(&b));
+            a0 <= b1 && b0 <= a1
+        })
     }
 }
 

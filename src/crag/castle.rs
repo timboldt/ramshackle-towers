@@ -39,7 +39,7 @@ const WALL_H: (f64, f64) = (8.0, 11.0);
 /// The parapet along the walk's outer edge: thickness, solid height, then the merlons.
 const PARAPET_T: f64 = 0.7;
 const PARAPET_H: f64 = 1.0;
-const CRENELS: Crenels = Crenels { merlon: 0.9, gap: 0.7, h: 0.8, depth: 0.6 };
+pub const CRENELS: Crenels = Crenels { merlon: 0.9, gap: 0.7, h: 0.8, depth: 0.6 };
 /// Tower radii on the curtain and at the gate.
 pub const TOWER_R: (f64, f64) = (2.2, 2.9);
 pub const GATE_R: (f64, f64) = (2.9, 3.2);
@@ -63,9 +63,9 @@ pub const GATE_D: f64 = CURTAIN_T + 2.2;
 /// The keep keeps this far from the curtain, its towers and the gatehouse.
 pub const KEEP_CLEAR: f64 = 1.5;
 /// Cylinder sides (22.5° apart: under the crease angle, so towers draw as round).
-const SIDES: usize = 16;
+pub const SIDES: usize = 16;
 /// How far a conical roof overhangs its tower.
-const EAVE: f64 = 0.35;
+pub const EAVE: f64 = 0.35;
 
 pub struct Built {
     pub pieces: Vec<Piece>,
@@ -170,7 +170,7 @@ pub fn offset_open(pts: &[DVec2], d: f64) -> Vec<DVec2> {
 }
 
 /// Distance from `p` to the segment ab.
-fn seg_dist(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+pub fn seg_dist(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let ab = b - a;
     let f = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
     (a + ab * f).distance(p)
@@ -178,12 +178,12 @@ fn seg_dist(p: DVec2, a: DVec2, b: DVec2) -> f64 {
 
 /// Local frame at `c` (height `y`) with +x along `u` and +z along `u.perp()`: a rotation, so
 /// windings survive.
-fn frame(c: DVec2, y: f64, u: DVec2) -> DMat4 {
+pub fn frame(c: DVec2, y: f64, u: DVec2) -> DMat4 {
     let x = DVec3::new(u.x, 0.0, u.y);
     DMat4::from_cols(x.extend(0.0), DVec3::Y.extend(0.0), x.cross(DVec3::Y).extend(0.0), DVec3::new(c.x, y, c.y).extend(1.0))
 }
 
-fn placed(mut tris: Vec<Tri>, m: &DMat4) -> Vec<Tri> {
+pub fn placed(mut tris: Vec<Tri>, m: &DMat4) -> Vec<Tri> {
     transform_tris(&mut tris, m);
     tris
 }
